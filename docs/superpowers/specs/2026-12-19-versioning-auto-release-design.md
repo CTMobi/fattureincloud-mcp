@@ -87,25 +87,22 @@ Una PR può avere un tipo senza release che però tocca codice distribuito. Esem
 
 *Decisione mia:* l'utente ha detto "ogni merge produce una release". Escludo i tipi che non toccano il server (docs, test, ci, chore…), perché ogni release costa all'admin un caricamento manuale sull'allowlist.
 
-### Versione attesa e bootstrap
+### Versione attesa
 
-Una regola sola, usata sia da `bump.sh` sia dal check:
+Una regola sola, usata sia da `bump.sh` sia dal check, **senza eccezioni**:
 
 - **base** è la versione in `pyproject.toml` sulla punta attuale di `main-ctmobi`;
-- **bootstrap** vale finché su `origin` non esiste nessun tag `v*`.
-
-Per una PR con release:
-
-- in bootstrap, la versione attesa è la base stessa, senza bump: la base non è mai stata rilasciata;
-- fuori dal bootstrap, la versione attesa è il bump della base.
+- per una PR con release, la versione attesa è il bump della base.
 
 Per confrontare non si usa l'ultimo tag. Se la release del merge precedente è ancora in corso, il suo tag non esiste ancora, ma la sua versione è già sulla base: un confronto con l'ultimo tag accetterebbe di nuovo la stessa versione per la PR successiva.
 
-*Decisione mia:* oggi non c'è nessun tag. La PR che costruisce questo sistema resta a `2.1.0` e aggiunge le sue voci alla sezione `v2.1.0`. Il suo merge pubblica la prima Release, `v2.1.0`, e chiude il bootstrap.
+**Prima release.** *Decisione mia:* non c'è nessun caso speciale per la prima release. La PR che costruisce questo sistema è un `feat:` e porta la versione a `2.2.0`. Il suo merge cambia la versione rispetto a `before`, quindi `release.yml` pubblica `v2.2.0` con le stesse regole di ogni altra release. `v2.1.0` resta nel changelog come sezione mai rilasciata. Il corpo della sezione `v2.2.0` lo dice in una riga ("include anche le modifiche di v2.1.0, mai pubblicata"), così la prima Release non nasconde quelle modifiche.
+
+Prima avevo previsto un "bootstrap" per pubblicare `v2.1.0` senza bump. La review ha mostrato che apre perdite silenziose: un secondo merge entrato mentre la prima release è in corso finisce in una versione già pubblicata. Ha anche bisogno di eccezioni sulle draft. Il bump normale non ha nessuno dei due problemi.
 
 ### `scripts/bump.sh patch|minor|major`
 
-- Calcola la versione attesa con la regola qui sopra. In bootstrap la versione resta quella della base e lo script lo dice.
+- Calcola la versione attesa con la regola qui sopra.
 - Scrive la versione nei 4 punti.
 - In `CHANGELOG.md`, rinomina in `## vX.Y.Z` il titolo `## Unreleased`, se esiste. Se il titolo `## vX.Y.Z` manca, lo inserisce in cima.
 - Non fa commit.
@@ -113,7 +110,7 @@ Per confrontare non si usa l'ultimo tag. Se la release del merge precedente è a
 
 Convenzione per il changelog: chi apre una PR scrive le sue voci sotto il titolo `## vX.Y.Z`, nello stile attuale (`- NEW:`, `- FIX:`, `- CHANGE:`).
 
-### Check sulla PR (workflow `release-check.yml`, su `pull_request` verso `main-ctmobi`)
+### Check sulla PR (workflow `release-check.yml` e `ci.yml`, su `pull_request` verso `main-ctmobi`)
 
 Due job, entrambi required nel ruleset, in **due file workflow separati**, ognuno con i suoi trigger. Non si usa un unico file con un `if:` sul job `ci`: su un evento `edited` il job verrebbe creato come *skipped* sullo stesso SHA, e GitHub conta un required check *skipped* come superato. Basterebbe cambiare il titolo per rendere verde un `ci` fallito.
 
@@ -121,7 +118,7 @@ Due job, entrambi required nel ruleset, in **due file workflow separati**, ognun
 
 1. I 4 punti versione e il primo titolo `## v` del changelog coincidono.
 2. Se il titolo della PR richiede una release:
-   - la versione è quella attesa (sezione "Versione attesa e bootstrap");
+   - la versione è quella attesa (sezione "Versione attesa");
    - non esiste ancora un tag con quella versione;
    - la sezione del changelog per quella versione non è vuota.
 3. Se il titolo della PR non richiede una release, la versione non cambia rispetto alla base.
@@ -134,7 +131,7 @@ Vincoli di sicurezza del workflow (il repo è pubblico e accetta PR da fork):
 - trigger `pull_request`, **mai** `pull_request_target`;
 - `permissions: contents: read`;
 - titolo e corpo della PR si passano solo tramite `env:` (`PR_TITLE: ${{ github.event.pull_request.title }}`) e si leggono come `"$PR_TITLE"`, mai interpolati dentro `run:`;
-- il checkout scarica i tag (`fetch-depth: 0` o `git fetch --tags`), altrimenti il check vedrebbe sempre il caso "nessun tag".
+- il checkout scarica i tag (`fetch-depth: 0` o `git fetch --tags`), altrimenti il controllo "non esiste ancora un tag con quella versione" non vedrebbe nessun tag.
 
 **Check obbligatori (deciso dall'utente).** `version` e `ci` diventano required status check tramite un **ruleset del solo repo** `fattureincloud-mcp`, applicato a `main-ctmobi`. `CTMobiforce` non va toccato: vale per tutta l'organizzazione e bloccherebbe gli altri repo.
 
@@ -144,16 +141,11 @@ Vincoli di sicurezza del workflow (il repo è pubblico e accetta PR da fork):
 
 ### Workflow di release (`release.yml`, su `push` a `main-ctmobi`)
 
-1. **C'è una release?** Sì se vale una di queste due condizioni:
-   - la versione in `pyproject.toml` è cambiata rispetto al commit `github.event.before`, cioè la punta di `main-ctmobi` prima del push. Non si usa `HEAD^1`: con un merge rebase di più commit, il bump potrebbe stare in un commit intermedio;
-   - si è in bootstrap: non esiste nessun tag `v*`.
-
-   Altrimenti il workflow finisce con successo senza fare nulla.
+1. **C'è una release?** Sì se la versione in `pyproject.toml` è cambiata rispetto al commit `github.event.before`, cioè la punta di `main-ctmobi` prima del push. Non si usa `HEAD^1`: con un merge rebase di più commit, il bump potrebbe stare in un commit intermedio. Altrimenti il workflow finisce con successo senza fare nulla.
 2. Verifica che i 4 punti e il changelog coincidano, con lo stesso controllo del check sulla PR.
 3. Legge lo stato di `vX.Y.Z`, **draft comprese**: `gh release create` con allegati crea prima una draft, carica i file e solo alla fine la pubblica, e una draft non crea il tag.
    - Release pubblicata con il bundle allegato: pubblicazione già finita. Si salta al passo 6, che rigira comunque: un run precedente poteva fallire proprio lì.
    - Tag, o draft, che punta a un commit diverso dal merge corrente: **errore**. La versione è già stata usata da un'altra modifica.
-   - Eccezione, solo in bootstrap: una draft senza tag che punta a un antenato del merge corrente. Vuol dire che il primo run è fallito e nel frattempo è entrato un altro merge, che contiene anche quella modifica. La draft si cancella e si procede dal passo 4 sul commit corrente, così la prima Release contiene entrambi i merge. Si può cancellare perché una draft non ha tag e nessuno la vede.
    - Altrimenti si procede dal passo 4. Questo vale anche per le riprese: tag sul commit giusto ma senza Release, oppure draft o Release senza bundle.
 4. **Sempre**, anche in una ripresa: test, build e validazione. Il build produce `fattureincloud-X.Y.Z.mcpb` dal commit del merge ed è deterministico, quindi una ripresa su un runner nuovo ricostruisce lo stesso bundle. In CI l'assenza di `mcpb`, `jq` o `unzip` deve far fallire la validazione, non solo produrre un avviso.
 5. Pubblica:
@@ -224,7 +216,7 @@ Il workflow non può fare questa verifica. *Decisione mia:* se fallisce, ci si f
 - La lingua e la struttura degli script: bash con `jq`/`sed`, oppure Python stdlib.
 - Come estrarre la sezione del changelog.
 - Le action GitHub da usare. Preferire `gh` CLI, già presente sui runner, ad action di terzi.
-- I nomi dei job e dei file, con un vincolo: nessuno deve nominare l'upstream.
+- I nomi dei job e dei file, con due vincoli: nessuno deve nominare l'upstream, e `version` e `ci` devono stare in due file workflow separati (vedi "Check sulla PR").
 - I test, nella suite `pytest` esistente o come self-check. Almeno uno per ciascuno di questi casi:
   - `bump.sh`;
   - estrazione della sezione del changelog;

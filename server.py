@@ -4,7 +4,7 @@
 MCP Server per integrare Fatture in Cloud con Claude AI.
 Permette di gestire fatture elettroniche italiane tramite conversazione.
 
-Author: Mediaform s.c.r.l. (https://media-form.it)
+Author: CTMobi s.r.l. (https://www.ctmobi.it) — fork of fattureincloud-mcp by Mediaform s.c.r.l.
 License: MIT
 """
 
@@ -2579,6 +2579,11 @@ async def main():
         await app.run(read, write, app.create_initialization_options())
 
 
-if __name__ == "__main__":
+def run():
+    """Console-script entry point: console scripts cannot await main()."""
     import asyncio
     asyncio.run(main())
+
+
+if __name__ == "__main__":
+    run()

@@ -4,8 +4,8 @@
 
 If you discover a security vulnerability in `fattureincloud-mcp`, please report it responsibly:
 
-- **Preferred:** [GitHub Security Advisories](https://github.com/aringad/fattureincloud-mcp/security/advisories/new)
-- **Alternative:** email `assistenza@mediaform.it` with subject `[fattureincloud-mcp] Security disclosure`
+- **Preferred:** [GitHub Security Advisories](https://github.com/CTMobi/fattureincloud-mcp/security/advisories/new)
+- **Alternative:** email `security@ctmobi.it` with subject `[fattureincloud-mcp] Security disclosure`
 
 We commit to:
 

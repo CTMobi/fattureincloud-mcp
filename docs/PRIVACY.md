@@ -1,9 +1,7 @@
 # Privacy Policy — fattureincloud-mcp
 
-**Effective date:** 10 May 2026
-**Maintainer:** Mediaform s.c.r.l. (P.IVA 01263870998), Salita N. S. del Monte 3, 16143 Genova, Italy.
-
-This document mirrors the Privacy Policy hosted at https://media-form.it/privacy-policy.html
+**Effective date:** 19 December 2026
+**Maintainer:** CTMobi s.r.l. (P.IVA 05039070874), Via Giovan Filippo Ingrassia 22, 95123 Catania, Italy.
 
 ## 1. Scope
 
@@ -11,7 +9,7 @@ This Privacy Policy describes how the open-source software `fattureincloud-mcp` 
 
 ## 2. Data Controller
 
-When you install and use the Software, **you act as the data controller** for any personal or business data accessed through it. Mediaform s.c.r.l. is the **author and maintainer** of the Software, but does not operate any server or cloud component as part of this Software's standard operation.
+When you install and use the Software, **you act as the data controller** for any personal or business data accessed through it. CTMobi s.r.l. is the **maintainer** of the Software, but does not operate any server or cloud component as part of this Software's standard operation.
 
 ## 3. What data the Software accesses
 
@@ -27,7 +25,7 @@ The Software, when invoked by you, may access the following data through the Fat
 ## 4. Where data is processed
 
 - API calls are made **directly from your machine** to FattureInCloud's servers (api-v2.fattureincloud.it).
-- No data is routed through Mediaform's servers.
+- No data is routed through CTMobi's servers.
 - A local cache of static reference data is stored on your machine in `~/.fattureincloud-mcp/cache/` (or a directory you specify via `FIC_CACHE_DIR`).
 
 ## 5. Local cache
@@ -53,11 +51,11 @@ The Software logs operational messages (API call summaries, errors) to standard 
 
 - **FattureInCloud / TeamSystem S.p.A.:** the upstream service. Their privacy policy applies to data stored in your FattureInCloud account: https://www.fattureincloud.it/privacy-policy/
 - **Anthropic:** if you use Claude Desktop, Anthropic's privacy policy applies to your interactions with Claude: https://www.anthropic.com/legal/privacy
-- **Mediaform s.c.r.l.:** the maintainer. Mediaform does not collect, receive, or process any data through this Software in normal use.
+- **CTMobi s.r.l.:** the maintainer. CTMobi does not collect, receive, or process any data through this Software in normal use.
 
 ## 9. Your rights
 
-Because Mediaform does not operate any data processing infrastructure as part of the Software, GDPR data subject rights (access, rectification, erasure) are exercised:
+Because CTMobi does not operate any data processing infrastructure as part of the Software, GDPR data subject rights (access, rectification, erasure) are exercised:
 
 - Toward **FattureInCloud / TeamSystem S.p.A.** for data in your FattureInCloud account.
 - Toward **Anthropic** for data in Claude Desktop logs.
@@ -65,7 +63,7 @@ Because Mediaform does not operate any data processing infrastructure as part of
 
 ## 10. Security
 
-- The Software is open-source and auditable: https://github.com/aringad/fattureincloud-mcp
+- The Software is open-source and auditable: <https://github.com/CTMobi/fattureincloud-mcp>
 - Vulnerability disclosure: see [SECURITY.md](../SECURITY.md) in the repository.
 
 ## 11. Changes
@@ -74,6 +72,5 @@ This Privacy Policy may be updated as the Software evolves. The effective date a
 
 ## 12. Contact
 
-- Email: assistenza@mediaform.it
-- Postal: Mediaform s.c.r.l., Salita N. S. del Monte 3, 16143 Genova, Italy
-- PEC: mediaform@pec.it
+- Email: <info@ctmobi.it>
+- Postal: CTMobi s.r.l., Via Giovan Filippo Ingrassia 22, 95123 Catania, Italy

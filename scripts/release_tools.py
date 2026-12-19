@@ -1,0 +1,254 @@
+#!/usr/bin/env python3
+"""Version rules of the release automation.
+
+The PR title (Conventional Commits) sets the release level; the version a PR
+must carry is always bump(base), where base is the version in pyproject.toml
+at the tip of main-ctmobi. Stdlib only: it runs in CI before any install.
+
+    release_tools.py [--root DIR] current
+    release_tools.py [--root DIR] bump {patch,minor,major} --base-ref REF
+    release_tools.py [--root DIR] check-pr --title TITLE --base-ref REF
+    release_tools.py [--root DIR] needs-release --before SHA
+    release_tools.py [--root DIR] notes VERSION
+"""
+
+from __future__ import annotations
+
+import argparse
+import json
+import os
+import re
+import subprocess  # nosec B404 - runs git with fixed arguments
+import sys
+from pathlib import Path
+
+TITLE_RE = re.compile(
+    r"^(feat|fix|perf|docs|test|ci|chore|refactor|style|build)"
+    r"(\([a-z0-9./_-]+\))?(!)?: \S"
+)
+LEVELS = {"feat": "minor", "fix": "patch", "perf": "patch"}
+VERSION_RE = re.compile(r"^(\d+)\.(\d+)\.(\d+)$")
+PYPROJECT_RE = re.compile(r'^version = "([^"]*)"', re.M)
+UPDATE_CHECK_RE = re.compile(r'^__version__ = "([^"]*)"', re.M)
+CHANGELOG_TOP_RE = re.compile(r"^## v(\S+)\s*$", re.M)
+
+
+def parse_version(s: str) -> tuple[int, int, int]:
+    m = VERSION_RE.match(s)
+    if not m:
+        raise ValueError(f"not a X.Y.Z version: {s!r}")
+    return int(m[1]), int(m[2]), int(m[3])
+
+
+def bump_version(v: str, level: str) -> str:
+    major, minor, patch = parse_version(v)
+    if level == "major":
+        return f"{major + 1}.0.0"
+    if level == "minor":
+        return f"{major}.{minor + 1}.0"
+    if level == "patch":
+        return f"{major}.{minor}.{patch + 1}"
+    raise ValueError(f"unknown level: {level!r}")
+
+
+def release_level(title: str) -> str | None:
+    """'major' | 'minor' | 'patch', or None for a type that releases nothing."""
+    m = TITLE_RE.match(title)
+    if not m:
+        raise ValueError(
+            f"PR title is not a Conventional Commit (e.g. 'feat: ...', 'fix(scope)!: ...'): {title!r}"
+        )
+    if m[3]:
+        return "major"
+    return LEVELS.get(m[1])
+
+
+def _one(regex: re.Pattern, text: str, where: str) -> str:
+    m = regex.search(text)
+    if not m:
+        raise ValueError(f"no version found in {where}")
+    return m[1]
+
+
+def read_versions(root: Path) -> dict[str, str]:
+    manifest = json.loads((root / "manifest.json").read_text())
+    server_json = json.loads((root / "server.json").read_text())
+    return {
+        "pyproject": _one(PYPROJECT_RE, (root / "pyproject.toml").read_text(), "pyproject.toml"),
+        "manifest": manifest["version"],
+        "server_json": server_json["version"],
+        "server_json_package": server_json["packages"][0]["version"],
+        "update_check": _one(UPDATE_CHECK_RE, (root / "update_check.py").read_text(), "update_check.py"),
+        "changelog": _one(CHANGELOG_TOP_RE, (root / "CHANGELOG.md").read_text(), "CHANGELOG.md (top '## vX.Y.Z')"),
+    }
+
+
+def _replace_one(path: Path, regex: re.Pattern, new: str, count: int = 1) -> None:
+    text = path.read_text()
+    out, n = regex.subn(new, text, count=count)
+    if n != count:
+        raise ValueError(f"{path.name}: expected {count} version line(s), found {n}")
+    path.write_text(out)
+
+
+def write_version(root: Path, version: str) -> None:
+    parse_version(version)
+    _replace_one(root / "pyproject.toml", PYPROJECT_RE, f'version = "{version}"')
+    _replace_one(root / "update_check.py", UPDATE_CHECK_RE, f'__version__ = "{version}"')
+    # JSON: rewrite only the version lines, so the files keep their layout.
+    json_version = re.compile(r'^(\s*"version": )"[^"]*"', re.M)
+    _replace_one(root / "manifest.json", json_version, rf'\1"{version}"')
+    _replace_one(root / "server.json", json_version, rf'\1"{version}"', count=2)
+
+    changelog = root / "CHANGELOG.md"
+    text = changelog.read_text()
+    heading = f"## v{version}"
+    if re.search(rf"^{re.escape(heading)}\s*$", text, re.M):
+        return
+    text, n = re.subn(r"^## Unreleased\s*$", heading, text, count=1, flags=re.M)
+    if not n:
+        text, n = re.subn(r"^# Changelog[ \t]*\n+", f"# Changelog\n\n{heading}\n\n", text, count=1, flags=re.M)
+        if not n:
+            raise ValueError("CHANGELOG.md: no '# Changelog' title to insert the version under")
+    changelog.write_text(text)
+
+
+def changelog_section(text: str, version: str) -> str:
+    m = re.search(rf"^## v{re.escape(version)}\s*$", text, re.M)
+    if not m:
+        raise ValueError(f"CHANGELOG.md has no '## v{version}' section")
+    nxt = re.search(r"^## ", text[m.end():], re.M)
+    body = text[m.end(): m.end() + nxt.start() if nxt else len(text)].strip()
+    if not body:
+        raise ValueError(f"CHANGELOG.md section '## v{version}' is empty")
+    return body
+
+
+def _requirement_set(lines) -> set[str]:
+    return {re.sub(r"\s+", "", line) for line in lines
+            if line.strip() and not line.strip().startswith("#")}
+
+
+def check_deps(root: Path) -> list[str]:
+    pyproject = (root / "pyproject.toml").read_text()
+    m = re.search(r"^dependencies = \[(.*?)^\]", pyproject, re.M | re.S)
+    if not m:
+        return ["pyproject.toml: no [project] dependencies list"]
+    declared = _requirement_set(re.findall(r'"([^"]+)"', m[1]))
+    required = _requirement_set((root / "requirements.txt").read_text().splitlines())
+    if declared != required:
+        return [
+            "requirements.txt and pyproject.toml dependencies differ: "
+            f"only in requirements.txt {sorted(required - declared)}, "
+            f"only in pyproject.toml {sorted(declared - required)}"
+        ]
+    return []
+
+
+def check_pr(root: Path, title: str, base_version: str, tags: set[str]) -> list[str]:
+    """Error messages for a PR; an empty list means the check passes."""
+    errors = check_deps(root)
+    try:
+        level = release_level(title)
+    except ValueError as e:
+        return errors + [str(e)]
+    try:
+        versions = read_versions(root)
+    except (ValueError, KeyError, IndexError, json.JSONDecodeError) as e:
+        return errors + [f"cannot read the version points: {e}"]
+
+    current = versions["pyproject"]
+    for name, value in versions.items():
+        if value != current:
+            errors.append(f"version mismatch: {name} is {value}, pyproject is {current}")
+
+    expected = base_version if level is None else bump_version(base_version, level)
+    if current != expected:
+        if level is None:
+            errors.append(
+                f"'{title.split(':')[0]}' releases nothing, so the version must stay {base_version} (found {current})"
+            )
+        else:
+            errors.append(
+                f"a {level} release from {base_version} must carry {expected} (found {current}): "
+                f"run ./scripts/bump.sh {level}"
+            )
+    if level is not None:
+        if f"v{expected}" in tags:
+            errors.append(f"tag v{expected} already exists")
+        try:
+            changelog_section((root / "CHANGELOG.md").read_text(), expected)
+        except ValueError as e:
+            errors.append(str(e))
+    return errors
+
+
+def _git(root: Path, *args: str) -> str:
+    return subprocess.run(  # nosec B603 B607 - fixed git subcommands
+        ["git", *args], cwd=root, capture_output=True, text=True, check=True
+    ).stdout
+
+
+def _version_at(root: Path, ref: str) -> str:
+    return _one(PYPROJECT_RE, _git(root, "show", f"{ref}:pyproject.toml"), f"{ref}:pyproject.toml")
+
+
+def main(argv: list[str] | None = None) -> int:
+    p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    p.add_argument("--root", type=Path, default=Path(__file__).resolve().parent.parent)
+    sub = p.add_subparsers(dest="cmd", required=True)
+    sub.add_parser("current")
+    b = sub.add_parser("bump")
+    b.add_argument("level", choices=["patch", "minor", "major"])
+    b.add_argument("--base-ref", required=True)
+    c = sub.add_parser("check-pr")
+    c.add_argument("--title", required=True)
+    c.add_argument("--base-ref", required=True)
+    n = sub.add_parser("needs-release")
+    n.add_argument("--before", required=True)
+    t = sub.add_parser("notes")
+    t.add_argument("version")
+    a = p.parse_args(argv)
+    root = a.root
+
+    try:
+        if a.cmd == "current":
+            versions = read_versions(root)
+            if len(set(versions.values())) != 1:
+                print(f"version points disagree: {versions}", file=sys.stderr)
+                return 1
+            print(versions["pyproject"])
+        elif a.cmd == "bump":
+            versions = read_versions(root)
+            if len(set(versions.values())) != 1:
+                print(f"version points disagree before the bump: {versions}", file=sys.stderr)
+                return 1
+            new = bump_version(_version_at(root, a.base_ref), a.level)
+            write_version(root, new)
+            print(new)
+        elif a.cmd == "check-pr":
+            tags = set(_git(root, "tag", "-l", "v*").split())
+            errors = check_pr(root, a.title, _version_at(root, a.base_ref), tags)
+            for e in errors:
+                print(f"::error::{e}" if "GITHUB_ACTIONS" in os.environ else e, file=sys.stderr)
+            if errors:
+                return 1
+            print("version check OK")
+        elif a.cmd == "needs-release":
+            now = read_versions(root)["pyproject"]
+            try:
+                before = _version_at(root, a.before)
+            except subprocess.CalledProcessError:
+                before = None  # first push or unknown 'before': release if valid
+            if now != before:
+                print(now)
+        elif a.cmd == "notes":
+            print(changelog_section((root / "CHANGELOG.md").read_text(), a.version))
+    except (ValueError, KeyError, subprocess.CalledProcessError) as e:
+        print(f"error: {e}", file=sys.stderr)
+        return 1
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

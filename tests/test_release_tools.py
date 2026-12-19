@@ -1,0 +1,141 @@
+"""Version rules of the release automation (scripts/release_tools.py)."""
+
+import shutil
+import subprocess  # nosec B404 - runs git and the script with fixed arguments
+import sys
+from pathlib import Path
+
+import pytest
+
+ROOT = Path(__file__).resolve().parent.parent
+sys.path.insert(0, str(ROOT / "scripts"))
+
+from release_tools import (  # noqa: E402
+    bump_version,
+    changelog_section,
+    check_pr,
+    read_versions,
+    release_level,
+    write_version,
+)
+
+CHANGELOG = "# Changelog\n\n## v2.2.0\n- X\n\n## v2.1.0\n- Y\n"
+
+
+def _set_version(root: Path, old: str, new: str) -> None:
+    for name in ("pyproject.toml", "manifest.json", "server.json", "update_check.py"):
+        p = root / name
+        p.write_text(p.read_text().replace(f'"{old}"', f'"{new}"'))
+
+
+@pytest.fixture
+def repo(tmp_path):
+    """The version-carrying files of the real repo, all at 2.2.0."""
+    for name in ("pyproject.toml", "manifest.json", "server.json", "requirements.txt"):
+        shutil.copy(ROOT / name, tmp_path / name)
+    (tmp_path / "update_check.py").write_text('__version__ = "2.1.0"\n')
+    current = read_versions(ROOT)["pyproject"]
+    _set_version(tmp_path, current, "2.2.0")
+    _set_version(tmp_path, "2.1.0", "2.2.0")
+    (tmp_path / "CHANGELOG.md").write_text(CHANGELOG)
+    return tmp_path
+
+
+def test_bump_version():
+    assert bump_version("2.1.0", "minor") == "2.2.0"
+    assert bump_version("2.1.9", "patch") == "2.1.10"
+    assert bump_version("2.9.3", "major") == "3.0.0"
+
+
+def test_release_level_edge_titles():
+    assert release_level("feat: x") == "minor"
+    assert release_level("feat(api)!: x") == "major"
+    assert release_level("chore!: x") == "major"
+    assert release_level("fix(received): x") == "patch"
+    assert release_level("perf: x") == "patch"
+    assert release_level("docs: x") is None
+    for bad in ("Feat: x", "feat:x", 'Revert "feat: x"', "feature: x", ""):
+        with pytest.raises(ValueError):
+            release_level(bad)
+
+
+def test_changelog_section_exact_and_nonempty():
+    text = "# Changelog\n\n## v2.2.01\n- A\n\n## v2.2.0\n- B\n\n## v2.1.0\n- C\n"
+    assert changelog_section(text, "2.2.0") == "- B"
+    with pytest.raises(ValueError):
+        changelog_section("## v2.2.0\n\n## v2.1.0\n- C\n", "2.2.0")
+    with pytest.raises(ValueError):
+        changelog_section(text, "9.9.9")
+
+
+def test_read_versions_covers_every_point(repo):
+    assert read_versions(repo) == {
+        "pyproject": "2.2.0", "manifest": "2.2.0", "server_json": "2.2.0",
+        "server_json_package": "2.2.0", "update_check": "2.2.0", "changelog": "2.2.0",
+    }
+
+
+def test_check_pr_expected_version_without_tags(repo):
+    assert check_pr(repo, "feat: x", base_version="2.1.0", tags=set()) == []
+    assert check_pr(repo, "fix: x", base_version="2.1.0", tags=set()) != []  # expects 2.1.1
+
+
+def test_check_pr_rejects_existing_tag(repo):
+    assert check_pr(repo, "feat: x", base_version="2.1.0", tags={"v2.2.0"}) != []
+
+
+def test_check_pr_no_release_type_must_not_change_version(repo):
+    assert check_pr(repo, "docs: x", base_version="2.2.0", tags=set()) == []
+    assert check_pr(repo, "docs: x", base_version="2.1.0", tags=set()) != []
+
+
+def test_check_pr_rejects_non_conventional_title(repo):
+    assert check_pr(repo, "Update stuff", base_version="2.1.0", tags=set()) != []
+
+
+def test_check_pr_mismatched_points(repo):
+    p = repo / "manifest.json"
+    p.write_text(p.read_text().replace('"version": "2.2.0"', '"version": "2.1.0"', 1))
+    assert any("manifest" in e for e in check_pr(repo, "feat: x", "2.1.0", set()))
+
+
+def test_check_pr_reports_dependency_drift(repo):
+    with open(repo / "requirements.txt", "a") as f:
+        f.write("requests>=2\n")
+    assert any("requirements" in e for e in check_pr(repo, "feat: x", "2.1.0", set()))
+
+
+def test_check_pr_rejects_empty_changelog_section(repo):
+    (repo / "CHANGELOG.md").write_text("# Changelog\n\n## v2.2.0\n\n## v2.1.0\n- Y\n")
+    assert check_pr(repo, "feat: x", "2.1.0", set()) != []
+
+
+def test_write_version_renames_unreleased(repo):
+    (repo / "CHANGELOG.md").write_text("# Changelog\n\n## Unreleased\n- Z\n\n" + CHANGELOG[len("# Changelog\n\n"):])
+    write_version(repo, "2.3.0")
+    assert set(read_versions(repo).values()) == {"2.3.0"}
+    assert changelog_section((repo / "CHANGELOG.md").read_text(), "2.3.0") == "- Z"
+
+
+def test_write_version_inserts_missing_heading(repo):
+    write_version(repo, "2.3.0")
+    text = (repo / "CHANGELOG.md").read_text()
+    assert text.startswith("# Changelog\n\n## v2.3.0\n")
+    assert set(read_versions(repo).values()) == {"2.3.0"}
+
+
+def test_needs_release_cli(repo):
+    def git(*a):
+        subprocess.run(["git", *a], cwd=repo, check=True, capture_output=True)  # nosec B603 B607
+
+    git("init", "-q", "-b", "main-ctmobi")
+    git("-c", "user.email=t@example.invalid", "-c", "user.name=t", "add", ".")
+    git("-c", "user.email=t@example.invalid", "-c", "user.name=t", "commit", "-qm", "base")
+    cli = [sys.executable, str(ROOT / "scripts" / "release_tools.py"), "--root", str(repo)]
+    out = subprocess.run([*cli, "needs-release", "--before", "HEAD"],  # nosec B603
+                         capture_output=True, text=True, check=True).stdout
+    assert out.strip() == ""
+    write_version(repo, "2.3.0")
+    out = subprocess.run([*cli, "needs-release", "--before", "HEAD"],  # nosec B603
+                         capture_output=True, text=True, check=True).stdout
+    assert out.strip() == "2.3.0"

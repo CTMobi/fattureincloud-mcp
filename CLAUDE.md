@@ -26,7 +26,7 @@ uv run --no-project --with-requirements requirements.txt --with pytest pytest -q
 - PRs target `main-ctmobi`, not `main`. `origin/main` is stale; `upstream` (a local remote, if configured) is the original project.
 - Conventional commits (`feat:`, `fix:`, `docs:`, `chore:`, `test:`, `ci:`).
 - `tests/test_branding.py` fails if a tracked file names the upstream project.
-  - Allowed places: `LICENSE`, `CHANGELOG.md`, `AUDIT_REPORT.md` and the README's Credits section.
+  - Allowed places: `LICENSE`, `CHANGELOG.md`, `AUDIT_REPORT.md`, `tests/test_branding.py` and the README's Credits section.
   - Keep the original copyright line in `LICENSE`. Don't name the upstream in new files such as this one.
 
 ## Architecture

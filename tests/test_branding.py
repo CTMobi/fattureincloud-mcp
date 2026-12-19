@@ -68,9 +68,8 @@ def test_manifest_identity():
 # --- docs: README, SECURITY, PRIVACY, KNOWN_ISSUES ---------------------------
 
 UPSTREAM = re.compile(r"mediaform|media-form|aringad", re.I)
-# Files where Mediaform is named on purpose: the MIT notice, history, design docs, this file.
+# Files where Mediaform is named on purpose: the MIT notice, history, this file.
 ALLOWED_FILES = {"LICENSE", "CHANGELOG.md", "AUDIT_REPORT.md", "tests/test_branding.py"}
-ALLOWED_PREFIXES = ("docs/superpowers/",)
 SERVER_CREDIT = "fork of fattureincloud-mcp by Mediaform"
 
 
@@ -90,7 +89,7 @@ def _checked_texts():
     ).stdout.split("\0")
     credits_section = _readme_section("Credits")
     for path in files:
-        if not path or path in ALLOWED_FILES or path.startswith(ALLOWED_PREFIXES):
+        if not path or path in ALLOWED_FILES:
             continue
         try:
             text = (ROOT / path).read_text()

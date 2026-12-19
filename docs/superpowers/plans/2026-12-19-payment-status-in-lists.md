@@ -25,7 +25,7 @@
 ## Review Focus
 
 1. Rata con `status` mancante/`None` (`_payment_status` → `""`): va trattata come non pagata, non come pagata.
-2. Rata con `amount` `None`: conta 0 in `outstanding`, nessun `TypeError`.
+2. Rata con `amount` `None`: conta 0 in `outstanding` e in `total`, nessun `TypeError` né nell'helper né nel tool (oggi `get_total_from_doc` solleva `TypeError` già prima dell'helper).
 3. `due_date` come oggetto `date` dell'SDK (non stringa): va serializzato `YYYY-MM-DD` e il minimo calcolato correttamente.
 4. Refetch su conto mancante quando la rilettura stessa fallisce (eccezione API): l'eccezione propaga come oggi, nessun loop.
 5. `payments_list` presente ma vuota (`[]`): stessi `null` del caso assente.
@@ -38,7 +38,7 @@ Test per 1, 2, 3, 5 in Task 1; per 4 in Task 2.
 
 **Files:**
 
-- Modify: `server.py` — nuovo helper vicino a `_payment_status` (~riga 197); handler `list_invoices` (~1163) e `list_received_documents` (riga dei `docs.append`); `description` dei due `Tool` (~733, ~999)
+- Modify: `server.py` — nuovo helper vicino a `_payment_status` (~riga 197); `get_total_from_doc` (riga 72, `amount: None`); handler `list_invoices` (~1163) e `list_received_documents` (riga dei `docs.append`); `description` dei due `Tool` (~733, ~999)
 - Modify: `manifest.json` — `description` di `list_invoices` e `list_received_documents` (aggiungere "with payment status per document")
 - Modify: `README.md` — paragrafo "Listings" (~riga 127): citare `payment_status`, `due_date`, `outstanding` e che `outstanding` è sulle rate, non da sottrarre a `total`
 - Modify: `CHANGELOG.md`
@@ -137,16 +137,36 @@ def test_list_received_documents_reports_payment_status(server_module):
         row = json.loads(_run(server.call_tool("list_received_documents", {"year": 2026}))[0].text)["documents"][0]
     assert row["payment_status"] == "not_paid"
     assert row["outstanding"] == 610.0
+
+def test_list_received_documents_outstanding_is_net_of_withholding(server_module):
+    server = server_module
+    payload = _received_doc([_rate(510.0, "2026-01-10")]); payload["amount_withholding_tax"] = 100.0
+    doc = MagicMock(); doc.to_dict.return_value = payload
+    listed = MagicMock(); listed.data = [doc]; listed.last_page = 1
+    with patch.object(server.received_api, "list_received_documents", return_value=listed):
+        row = json.loads(_run(server.call_tool("list_received_documents", {"year": 2026}))[0].text)["documents"][0]
+    assert row["total"] == 610.0
+    assert row["outstanding"] == 510.0
+
+def test_list_invoices_tolerates_installment_without_amount(server_module):
+    server = server_module
+    doc = MagicMock()
+    doc.to_dict.return_value = _issued_doc([{"amount": None, "due_date": "2026-02-09"}, _rate(1220.0, "2026-03-09")])
+    listed = MagicMock(); listed.data = [doc]; listed.last_page = 1
+    with patch.object(server.issued_api, "list_issued_documents", return_value=listed):
+        row = json.loads(_run(server.call_tool("list_invoices", {"year": 2026}))[0].text)["documents"][0]
+    assert row["total"] == 1220.0
+    assert row["outstanding"] == 1220.0
 ```
 
-- [ ] **Step 6: Verifica che falliscano**, poi aggiungi `**_payment_summary(d)` al dict di riga in entrambi gli handler; aggiungi alle due `description` dei `Tool` la frase: "Ogni documento riporta payment_status (paid / not_paid / partially_paid; null se il documento non ha rate o è una proforma, che non è un credito), due_date (prima scadenza aperta) e outstanding: importo ancora da incassare/pagare, sempre positivo e calcolato sulle rate (le stornate contano come aperte). Non sottrarlo da total: total ha il segno del documento e, sui documenti passivi, è il lordo, mentre le rate sono al netto della ritenuta d'acconto." Aggiorna il paragrafo "Listings" del README nello stesso senso. Aggiorna le due `description` in `manifest.json`.
+- [ ] **Step 6: Verifica che falliscano**, poi aggiungi `**_payment_summary(d)` al dict di riga in entrambi gli handler; in `get_total_from_doc` (`server.py:72`) somma `p.get('amount') or 0` invece di `p.get('amount', 0)`; aggiungi alle due `description` dei `Tool` la frase: "Ogni documento riporta payment_status (paid / not_paid / partially_paid; null se il documento non ha rate o è una proforma, che non è un credito), due_date (prima scadenza aperta) e outstanding: importo ancora da incassare/pagare, sempre positivo e calcolato sulle rate (le stornate contano come aperte). Non sottrarlo da total: total ha il segno del documento e, sui documenti passivi, è il lordo, mentre le rate sono al netto della ritenuta d'acconto." Aggiorna il paragrafo "Listings" del README nello stesso senso. Aggiorna le due `description` in `manifest.json`.
 
 - [ ] **Step 7: Suite completa**
 
 Run: `uv run --no-project --with-requirements requirements.txt --with pytest pytest -q tests/`
 Expected: tutti PASS (incluso `test_branding.py`).
 
-- [ ] **Step 8: CHANGELOG** — sotto `## v2.1.0`: `- CHANGE: list_invoices e list_received_documents riportano per ogni documento payment_status, due_date (prima scadenza aperta) e outstanding, letti da payments_list senza chiamate aggiuntive; reversed conta come aperta, gli importi sono in valore assoluto e calcolati sulle rate, un documento senza rate o una proforma dà null.`
+- [ ] **Step 8: CHANGELOG** — sotto `## v2.1.0`: `- CHANGE: list_invoices e list_received_documents riportano per ogni documento payment_status, due_date (prima scadenza aperta) e outstanding, letti da payments_list senza chiamate aggiuntive; reversed conta come aperta, gli importi sono in valore assoluto e calcolati sulle rate, un documento senza rate o una proforma dà null.` e `- FIX: list_invoices non va più in TypeError su una rata con amount null: get_total_from_doc la conta 0.`
 
 - [ ] **Step 9: Commit**
 

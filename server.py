@@ -184,22 +184,37 @@ def _match_payment_account(accounts, value):
     could hold the account, i.e. an id or a non-blank name that matches none;
     an ambiguous or blank name would not resolve better there."""
     names = [a["name"] for a in accounts]
+    if _is_account_id(value):
+        return _match_account_id(accounts, int(value), names)
+    return _match_account_name(accounts, value, names)
 
-    is_id = (isinstance(value, int) and not isinstance(value, bool)) or (
-        isinstance(value, str) and value.strip().isascii() and value.strip().isdigit()
-    )
-    if is_id:
-        wanted = int(value)
-        for a in accounts:
-            if a["id"] == wanted:
-                return a, None, False
-        return None, f"payment_account con id {wanted} non esiste. Disponibili: {names}.", True
 
+def _is_account_id(value):
+    if isinstance(value, bool):
+        return False
+    if isinstance(value, int):
+        return True
+    text = value.strip() if isinstance(value, str) else ""
+    return text.isascii() and text.isdigit()
+
+
+def _match_account_id(accounts, wanted, names):
+    for a in accounts:
+        if a["id"] == wanted:
+            return a, None, False
+    return None, f"payment_account con id {wanted} non esiste. Disponibili: {names}.", True
+
+
+def _account_name(account):
+    return (account["name"] or "").lower()
+
+
+def _match_account_name(accounts, value, names):
     wanted = str(value).strip().lower()
-    exact = [a for a in accounts if (a["name"] or "").strip().lower() == wanted]
+    exact = [a for a in accounts if _account_name(a).strip() == wanted]
     if len(exact) == 1:
         return exact[0], None, False
-    partial = [a for a in accounts if wanted and wanted in (a["name"] or "").lower()]
+    partial = [a for a in accounts if wanted and wanted in _account_name(a)]
     if len(partial) == 1:
         return partial[0], None, False
     if len(partial) > 1:
@@ -243,18 +258,18 @@ def _payment_summary(doc):
     if not payments or _enum_value(doc.get("type")) in _NOT_RECEIVABLE_TYPES:
         return {"payment_status": None, "due_date": None, "outstanding": None}
     open_ = [p for p in payments if _payment_status(p) != "paid"]
-    if not open_:
-        status = "paid"
-    elif len(open_) == len(payments):
-        status = "not_paid"
-    else:
-        status = "partially_paid"
     due_dates = [str(p["due_date"])[:10] for p in open_ if p.get("due_date")]
     return {
-        "payment_status": status,
-        "due_date": min(due_dates) if due_dates else None,
+        "payment_status": _settlement(len(open_), len(payments)),
+        "due_date": min(due_dates, default=None),
         "outstanding": round(sum(abs(p.get("amount") or 0) for p in open_), 2),
     }
+
+
+def _settlement(open_count, total_count):
+    if not open_count:
+        return "paid"
+    return "not_paid" if open_count == total_count else "partially_paid"
 
 
 def _payment_entry(p):

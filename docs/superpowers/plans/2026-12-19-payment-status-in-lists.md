@@ -17,7 +17,7 @@
 - Stato normalizzato sempre con `_payment_status` (`paid` / `not_paid` / `reversed`).
 - `reversed` conta come non pagata.
 - Importi di `outstanding` in valore assoluto, `round(..., 2)`, calcolati sulle rate (per i passivi: lordo meno ritenuta). Le `description` dicono che non va sottratto da `total`.
-- Proforma: i tre campi sono `null` (una proforma non è un credito).
+- Proforma: i tre campi sono `null` (una proforma non è un credito). Esteso in review finale a quote, order, delivery_note, work_report, supplier_order, passive_delivery_note.
 - Nessun fallback sul "primo conto disponibile".
 - Voci CHANGELOG sotto `## v2.1.0` (non ancora taggata): `- CHANGE:` per i campi, `- FIX:` per il refetch.
 - Nessun nuovo file nomina il progetto upstream (`tests/test_branding.py`).

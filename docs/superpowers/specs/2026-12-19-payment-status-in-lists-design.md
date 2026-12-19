@@ -55,6 +55,8 @@ chiamata in più), con `_payment_status` per normalizzare:
 - Proforma: i tre campi sono `null`. Una proforma non si incassa (diventa fattura
   con `convert_proforma_to_invoice`), e un `outstanding` > 0 verrebbe letto come
   credito aperto.
+  Stessa regola, decisa in implementazione, per preventivi, ordini, DDT,
+  rapportini, ordini fornitore e DDT passivi (`_NOT_RECEIVABLE_TYPES`).
 - `outstanding` non è confrontabile con `total` della stessa riga: `total` ha il
   segno del documento e, sui passivi, è il lordo, mentre le rate sono al netto
   della ritenuta d'acconto. Le `description` dei tool lo dicono esplicitamente.

@@ -188,7 +188,7 @@ git commit -m "feat: stato di pagamento per riga in list_invoices e list_receive
 **Interfaces:**
 
 - Consumes: `cache.invalidate(resource, company_id)`, `fetch_payment_accounts(*, company_id)`.
-- Produces: `resolve_payment_account(value)` — firma e ritorno `(account, error)` invariati.
+- Produces: `resolve_payment_account(value)` — firma e ritorno `(account, error)` invariati; helper interno `_match_payment_account(accounts, value) -> (account, error, retryable: bool)`.
 
 - [ ] **Step 1: Test** (la fixture patcha già `list_payment_accounts` con `ACCOUNTS`; ogni test parte da `cache.invalidate_all(100)`)
 
@@ -243,6 +243,15 @@ def test_resolve_payment_account_no_refetch_on_empty_registry(server_module):
     assert account is None and "vuota" in error
     assert call.call_count == 1  # un registro vuoto non va in cache: la prima lettura era già fresca
 
+def test_resolve_payment_account_no_refetch_on_blank_name(server_module):
+    server = server_module
+    import cache as cache_mod; cache_mod.invalidate_all(100)
+    server.fetch_payment_accounts(company_id=100)
+    with patch.object(server.info_api, "list_payment_accounts") as call:
+        account, error = server.resolve_payment_account("   ")
+    assert account is None and error
+    call.assert_not_called()
+
 def test_resolve_payment_account_refetch_failure_propagates(server_module):
     server = server_module
     import cache as cache_mod; cache_mod.invalidate_all(100)
@@ -259,7 +268,7 @@ def test_resolve_payment_account_refetch_failure_propagates(server_module):
 Run: `uv run --no-project --with-requirements requirements.txt --with pytest pytest -q tests/test_tools_payments.py -k resolve_payment_account`
 Expected: FAIL su `refetches_on_miss` (error non None) e sui `call_count == 1` (0 chiamate).
 
-- [ ] **Step 3: Implementa** — estrai la ricerca attuale (id / nome esatto / sottostringa unica) in una funzione locale o helper `_match_payment_account(accounts, value) -> (account, error)`; in `resolve_payment_account` chiamala, e se `account is None` e l'errore non è "ambiguo", fai `cache.invalidate("payment_accounts", COMPANY_ID)`, rileggi con `fetch_payment_accounts(company_id=COMPANY_ID)` e richiama il match una volta. Nessun refetch se il nome è ambiguo (il conto esiste, va solo specificato) né se l'anagrafica è vuota (l'uscita anticipata attuale resta: `cache.cached` non salva un risultato vuoto, quindi la prima lettura era già dall'API). Verifica che `cache` sia già importato in `server.py`.
+- [ ] **Step 3: Implementa** — estrai la ricerca attuale (id / nome esatto / sottostringa unica) nell'helper `_match_payment_account(accounts, value) -> (account, error, retryable)`: `retryable` è `True` solo per un id o un nome non vuoto che non corrisponde a nessun conto, `False` per un nome ambiguo o vuoto/di soli spazi (niente da cercare in un'anagrafica più fresca). Non riconoscere il caso dal testo del messaggio. In `resolve_payment_account` chiamala, e se `retryable`, fai `cache.invalidate("payment_accounts", COMPANY_ID)`, rileggi con `fetch_payment_accounts(company_id=COMPANY_ID)` e richiama il match una volta. Nessun refetch se il nome è ambiguo (il conto esiste, va solo specificato) né se l'anagrafica è vuota (l'uscita anticipata attuale resta: `cache.cached` non salva un risultato vuoto, quindi la prima lettura era già dall'API). Verifica che `cache` sia già importato in `server.py`.
 
 - [ ] **Step 4: Suite completa**
 

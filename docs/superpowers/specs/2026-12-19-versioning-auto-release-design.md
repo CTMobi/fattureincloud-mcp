@@ -87,31 +87,47 @@ Una PR può avere un tipo senza release che però tocca codice distribuito. Esem
 
 *Decisione mia:* l'utente ha detto "ogni merge produce una release". Escludo i tipi che non toccano il server (docs, test, ci, chore…), perché ogni release costa all'admin un caricamento manuale sull'allowlist.
 
+### Versione attesa e bootstrap
+
+Una regola sola, usata sia da `bump.sh` sia dal check:
+
+- **base** è la versione in `pyproject.toml` sulla punta attuale di `main-ctmobi`;
+- **bootstrap** vale finché su `origin` non esiste nessun tag `v*`.
+
+Per una PR con release:
+
+- in bootstrap, la versione attesa è la base stessa, senza bump: la base non è mai stata rilasciata;
+- fuori dal bootstrap, la versione attesa è il bump della base.
+
+Per confrontare non si usa l'ultimo tag. Se la release del merge precedente è ancora in corso, il suo tag non esiste ancora, ma la sua versione è già sulla base: un confronto con l'ultimo tag accetterebbe di nuovo la stessa versione per la PR successiva.
+
+*Decisione mia:* oggi non c'è nessun tag. La PR che costruisce questo sistema resta a `2.1.0` e aggiunge le sue voci alla sezione `v2.1.0`. Il suo merge pubblica la prima Release, `v2.1.0`, e chiude il bootstrap.
+
 ### `scripts/bump.sh patch|minor|major`
 
-- Legge la versione corrente da `pyproject.toml` e calcola la successiva.
-- Scrive la nuova versione nei 4 punti.
-- In `CHANGELOG.md`, rinomina in `## vX.Y.Z` il titolo `## Unreleased`, se esiste; altrimenti inserisce `## vX.Y.Z` in cima.
+- Calcola la versione attesa con la regola qui sopra. In bootstrap la versione resta quella della base e lo script lo dice.
+- Scrive la versione nei 4 punti.
+- In `CHANGELOG.md`, rinomina in `## vX.Y.Z` il titolo `## Unreleased`, se esiste. Se il titolo `## vX.Y.Z` manca, lo inserisce in cima.
 - Non fa commit.
 - Esce con errore se i 4 punti non sono già allineati prima del bump.
 
-Convenzione per il changelog: chi apre una PR scrive le sue voci sotto il titolo `## vX.Y.Z` prodotto dal bump, nello stile attuale (`- NEW:`, `- FIX:`, `- CHANGE:`).
+Convenzione per il changelog: chi apre una PR scrive le sue voci sotto il titolo `## vX.Y.Z`, nello stile attuale (`- NEW:`, `- FIX:`, `- CHANGE:`).
 
 ### Check sulla PR (workflow `release-check.yml`, su `pull_request` verso `main-ctmobi`)
 
-Il check fallisce se una di queste condizioni non vale:
+Due job, entrambi required nel ruleset.
+
+**Job `version`**, su `opened`, `synchronize`, `reopened` ed `edited`, così rigira anche quando cambia il titolo. Fallisce se una di queste condizioni non vale:
 
 1. I 4 punti versione e il primo titolo `## v` del changelog coincidono.
 2. Se il titolo della PR richiede una release:
-   - la versione è esattamente il bump giusto dell'ultimo tag `v*` su `origin`, dove "ultimo" vuol dire in ordine semver (`git tag --sort=-v:refname`), non per data;
+   - la versione è quella attesa (sezione "Versione attesa e bootstrap");
    - non esiste ancora un tag con quella versione;
    - la sezione del changelog per quella versione non è vuota.
-3. Se il titolo della PR non richiede una release, la versione non cambia rispetto a `main-ctmobi`.
+3. Se il titolo della PR non richiede una release, la versione non cambia rispetto alla base.
 4. Il titolo della PR rispetta Conventional Commits.
 
-5. Test (`pytest`), build (`scripts/build.sh`) e validazione (`scripts/validate.sh`) passano. Così il bundle `uv` viene validato prima del merge, e su `main-ctmobi` non può arrivare una versione bumpata che poi non si builda.
-
-Il check gira di nuovo anche quando cambia il titolo della PR (`edited`).
+**Job `ci`**, su `opened`, `synchronize` e `reopened`, non su `edited`: cambiare il titolo non cambia il codice. Esegue test (`pytest`), build (`scripts/build.sh`) e validazione (`scripts/validate.sh`). Così il bundle `uv` viene validato prima del merge, e su `main-ctmobi` non può arrivare una versione bumpata che poi non si builda.
 
 Vincoli di sicurezza del workflow (il repo è pubblico e accetta PR da fork):
 
@@ -120,31 +136,33 @@ Vincoli di sicurezza del workflow (il repo è pubblico e accetta PR da fork):
 - titolo e corpo della PR si passano solo tramite `env:` (`PR_TITLE: ${{ github.event.pull_request.title }}`) e si leggono come `"$PR_TITLE"`, mai interpolati dentro `run:`;
 - il checkout scarica i tag (`fetch-depth: 0` o `git fetch --tags`), altrimenti il check vedrebbe sempre il caso "nessun tag".
 
-**Check obbligatorio (deciso dall'utente).** `release-check` diventa un required status check tramite un **ruleset del solo repo** `fattureincloud-mcp`, applicato a `main-ctmobi`. `CTMobiforce` non va toccato: vale per tutta l'organizzazione e bloccherebbe gli altri repo. Il ruleset lo crea a mano un admin del repo, dopo il primo run del check, perché GitHub propone come check solo quelli che hanno già girato. Il ruleset deve attivare anche **"Require branches to be up to date before merging"**: senza questa opzione, due PR con la stessa versione passano il check entrambe e la seconda entra senza un nuovo controllo. È un passo manuale del piano. Fino ad allora vale anche la difesa del workflow di release: se versione e tag non sono coerenti, fallisce senza creare né tag né Release. Si recupera con una nuova PR che corregge la versione.
+**Check obbligatori (deciso dall'utente).** `version` e `ci` diventano required status check tramite un **ruleset del solo repo** `fattureincloud-mcp`, applicato a `main-ctmobi`. `CTMobiforce` non va toccato: vale per tutta l'organizzazione e bloccherebbe gli altri repo.
 
-Prima release: su `origin` non c'è nessun tag. *Decisione mia:* quando non c'è alcun tag `v*`, la versione su `main-ctmobi` conta come non ancora rilasciata. Per una PR con release, quindi, la versione attesa è quella stessa versione, senza bump, e le voci si aggiungono alla sua sezione del changelog. La PR che costruisce questo sistema entra così nella sezione `v2.1.0`, e la prima Release è `v2.1.0`. Da lì in poi i confronti usano i tag.
+- Il ruleset lo crea a mano un admin del repo, dopo il primo run dei check: GitHub propone come check solo quelli che hanno già girato. È un passo manuale del piano.
+- Il ruleset deve attivare anche **"Require branches to be up to date before merging"**. Insieme alla regola della base, questo garantisce che ogni merge con release porti una versione nuova: dopo un merge, la PR successiva va aggiornata, e il suo check rigira contro la nuova base.
+- Finché il ruleset non c'è, resta la difesa del workflow di release: se versione e tag non sono coerenti, fallisce senza pubblicare. Si recupera con una nuova PR che corregge la versione.
 
 ### Workflow di release (`release.yml`, su `push` a `main-ctmobi`)
 
-1. Decide se c'è una release confrontando la versione in `pyproject.toml` con quella del commit `github.event.before`, cioè la punta di `main-ctmobi` prima del push. Non usa `HEAD^1`: con un merge rebase di più commit, il bump potrebbe stare in un commit intermedio.
-   - Versione invariata: nessuna release, il workflow finisce con successo.
-   - Versione cambiata: si procede.
+1. **C'è una release?** Sì se vale una di queste due condizioni:
+   - la versione in `pyproject.toml` è cambiata rispetto al commit `github.event.before`, cioè la punta di `main-ctmobi` prima del push. Non si usa `HEAD^1`: con un merge rebase di più commit, il bump potrebbe stare in un commit intermedio;
+   - si è in bootstrap: non esiste nessun tag `v*`.
+
+   Altrimenti il workflow finisce con successo senza fare nulla.
 2. Verifica che i 4 punti e il changelog coincidano, con lo stesso controllo del check sulla PR.
-3. L'idempotenza si basa sulla **Release completa**, non sul tag. Si legge lo stato di `vX.Y.Z`:
-   - esiste la Release con il bundle allegato: è un re-run di un lavoro già finito, quindi successo senza fare nulla;
-   - il tag esiste e punta a un commit diverso dal merge corrente: **errore**, perché la versione è già stata usata da un'altra modifica;
-   - il tag esiste sul commit giusto ma la Release manca o è senza bundle: si riprende dal passo 6;
-   - nessun tag: si procede dal passo 4.
-4. Esegue di nuovo test, build e validazione, come difesa. In CI l'assenza di `mcpb`, `jq` o `unzip` deve far fallire la validazione, non solo produrre un avviso.
-5. Il bundle si chiama `fattureincloud-X.Y.Z.mcpb`.
-6. Crea in un solo passo tag e Release con `gh release create vX.Y.Z --target <sha del merge>`:
-   - corpo: la sezione del changelog per quella versione;
-   - allegato: il bundle;
-   - marcata come "latest".
+3. Legge lo stato di `vX.Y.Z`, **draft comprese**: `gh release create` con allegati crea prima una draft, carica i file e solo alla fine la pubblica, e una draft non crea il tag.
+   - Release pubblicata con il bundle allegato: lavoro già finito, successo senza fare nulla.
+   - Tag, o draft, che punta a un commit diverso dal merge corrente: **errore**. La versione è già stata usata da un'altra modifica.
+   - Altrimenti si procede dal passo 4. Questo vale anche per le riprese: tag sul commit giusto ma senza Release, oppure draft o Release senza bundle.
+4. **Sempre**, anche in una ripresa: test, build e validazione. Il build produce `fattureincloud-X.Y.Z.mcpb` dal commit del merge ed è deterministico, quindi una ripresa su un runner nuovo ricostruisce lo stesso bundle. In CI l'assenza di `mcpb`, `jq` o `unzip` deve far fallire la validazione, non solo produrre un avviso.
+5. Pubblica:
+   - nessuna Release né draft: `gh release create vX.Y.Z --target <sha del merge> --latest=false`, con la sezione del changelog come corpo e il bundle come allegato. Crea il tag insieme alla Release;
+   - draft o Release già presente: `gh release upload vX.Y.Z <bundle> --clobber`, poi `gh release edit vX.Y.Z --draft=false`.
+6. Marca come "latest" la Release pubblicata con la versione semver più alta. Se due run si sovrappongono, l'ultimo che arriva qui vede entrambe le Release e sceglie comunque la più alta.
 
-   Se la Release esiste già senza bundle, il workflow carica solo l'allegato.
+Permessi: `contents: write` e basta.
 
-Permessi: `contents: write` e basta. Concorrenza: un solo run di release alla volta (`concurrency` senza cancellazione).
+**Concorrenza.** Il workflow **non** usa `concurrency`. Con un gruppo di concorrenza GitHub tiene un solo run in attesa: un run nuovo sostituisce quello in coda, che quindi non pubblicherebbe mai la sua versione. Ogni run invece lavora solo sulla propria versione e sul proprio commit, quindi più run in parallelo non si toccano. L'unico punto condiviso, "latest", lo decide il passo 6.
 
 ### Packaging `uv` (manifest `0.4`)
 

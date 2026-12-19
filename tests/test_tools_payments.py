@@ -4257,3 +4257,13 @@ def test_create_received_document_reports_the_stored_account_name(server_module)
         paid_date="2025-12-14", payment_account=111)
 
     assert payload["payment"]["payment_account"] == {"id": 111, "name": "Cassa sede"}
+
+
+# --------------------------------------------------------------------------
+# unknown tool
+# --------------------------------------------------------------------------
+
+def test_unknown_tool_returns_structured_error(server_module):
+    result = _run(server_module.call_tool("no_such_tool", {}))
+    payload = json.loads(result[0].text)
+    assert payload == {"success": False, "error": "Tool 'no_such_tool' non trovato"}

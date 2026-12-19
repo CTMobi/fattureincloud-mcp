@@ -72,5 +72,5 @@ This Privacy Policy may be updated as the Software evolves. The effective date a
 
 ## 12. Contact
 
-- Email: <security@ctmobi.it>
+- Email: <info@ctmobi.it>
 - Postal: CTMobi s.r.l., Via Giovan Filippo Ingrassia 22, 95123 Catania, Italy

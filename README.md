@@ -214,4 +214,4 @@ This project is a fork of [aringad/fattureincloud-mcp](https://github.com/aringa
 
 - Maintainer: **[CTMobi s.r.l.](https://www.ctmobi.it)** — Catania, Italy
 - Issues: https://github.com/CTMobi/fattureincloud-mcp/issues
-- Email: <security@ctmobi.it>
+- Email: <info@ctmobi.it>

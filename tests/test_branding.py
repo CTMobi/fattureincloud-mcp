@@ -22,7 +22,7 @@ def test_license_keeps_mediaform_and_adds_ctmobi():
 def test_pyproject_identity():
     text = (ROOT / "pyproject.toml").read_text()
     assert 'name = "ctmobi-fattureincloud-mcp"' in text
-    assert '{name = "CTMobi s.r.l.", email = "security@ctmobi.it"}' in text
+    assert '{name = "CTMobi s.r.l.", email = "info@ctmobi.it"}' in text
     assert 'Repository = "https://github.com/CTMobi/fattureincloud-mcp"' in text
 
 
@@ -54,7 +54,7 @@ def test_manifest_identity():
     data = json.loads((ROOT / "manifest.json").read_text())
     assert data["author"] == {
         "name": "CTMobi s.r.l.",
-        "email": "security@ctmobi.it",
+        "email": "info@ctmobi.it",
         "url": "https://www.ctmobi.it",
     }
     assert data["homepage"] == "https://github.com/CTMobi/fattureincloud-mcp"
@@ -134,7 +134,7 @@ def test_privacy_names_ctmobi():
         "CTMobi s.r.l.",
         "05039070874",
         "Via Giovan Filippo Ingrassia 22, 95123 Catania",
-        "security@ctmobi.it",
+        "info@ctmobi.it",
     ):
         assert s in text
 
@@ -172,3 +172,9 @@ def test_server_json_version_matches_package():
     data = json.loads((ROOT / "server.json").read_text())
     assert data["version"] == version
     assert data["packages"][0]["version"] == version
+
+
+def test_contacts_split_security_from_support():
+    # Vulnerabilities go to security@, everything else to info@.
+    assert "`security@ctmobi.it`" in (ROOT / "SECURITY.md").read_text()
+    assert "- Email: <info@ctmobi.it>" in _readme_section("Author / Support")

@@ -10,7 +10,7 @@ readme = "README.md"
 requires-python = ">=3.10"
 license = {text = "MIT"}
 authors = [
-    {name = "CTMobi s.r.l.", email = "security@ctmobi.it"}
+    {name = "CTMobi s.r.l.", email = "info@ctmobi.it"}
 ]
 keywords = [
     "mcp",

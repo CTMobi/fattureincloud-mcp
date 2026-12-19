@@ -1,6 +1,6 @@
 # Regole di versioning e release automatiche — design
 
-Data: 2026-12-19. Stato: in revisione.
+Data: 2026-12-19. Stato: approvato.
 
 ## Perché
 

@@ -39,7 +39,6 @@ uv run --no-project --with-requirements requirements.txt --with pytest pytest -q
 - Refusals and errors go back to the client as `_error(message, **extra)`, i.e. `{success: false, error}`.
   - Never return a traceback: print it to stderr.
   - Only an `ApiException` passes its status/reason/body through.
-  - Exception: the unknown-tool fallback at the end of `call_tool()` still returns plain text.
 
 ## Adding or changing a tool
 

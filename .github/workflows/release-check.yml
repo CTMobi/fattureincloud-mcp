@@ -1,0 +1,31 @@
+# Required check "version": the PR title sets the release level and the PR
+# must carry exactly bump(version on main-ctmobi). See scripts/release_tools.py.
+# Runs on "edited" too, so fixing the title re-runs it.
+name: release-check
+
+on:
+  pull_request:
+    types: [opened, synchronize, reopened, edited]
+    branches: [main-ctmobi]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: release-check-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+
+jobs:
+  version:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803  # v6
+        with:
+          fetch-depth: 0  # base branch and tags
+          persist-credentials: false
+
+      - name: Check title, version points and changelog
+        env:
+          PR_TITLE: ${{ github.event.pull_request.title }}
+          BASE_REF: ${{ github.base_ref }}
+        run: python3 scripts/release_tools.py check-pr --title "$PR_TITLE" --base-ref "origin/$BASE_REF"

@@ -53,4 +53,4 @@ fattureincloud-mcp = "server:run"
 ctmobi-fattureincloud-mcp = "server:run"
 
 [tool.setuptools]
-py-modules = ["server", "cache"]
+py-modules = ["server", "cache", "update_check"]

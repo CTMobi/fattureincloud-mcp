@@ -1,13 +1,12 @@
 # fattureincloud-mcp
 
-[![PyPI](https://img.shields.io/pypi/v/fattureincloud-mcp)](https://pypi.org/project/fattureincloud-mcp/)
+[![PyPI](https://img.shields.io/pypi/v/ctmobi-fattureincloud-mcp)](https://pypi.org/project/ctmobi-fattureincloud-mcp/)
 [![License](https://img.shields.io/badge/license-MIT-green)](LICENSE)
 [![MCPB](https://img.shields.io/badge/MCPB-compatible-blue)](https://github.com/modelcontextprotocol/mcpb)
-[![Listed in italia-mcp-servers](https://img.shields.io/badge/listed%20in-italia--mcp--servers-blue)](https://github.com/bsab/italia-mcp-servers)
 
-<!-- mcp-name: io.github.aringad/fattureincloud-mcp -->
+<!-- mcp-name: io.github.ctmobi/fattureincloud-mcp -->
 
-by **[Mediaform s.c.r.l.](https://media-form.it)** — Genova, Italy
+by **[CTMobi s.r.l.](https://www.ctmobi.it)** — Catania, Italy · fork of an MIT project, see [Credits](#credits)
 
 MCP server that connects Claude (Desktop, Code, or any MCP client) to **FattureInCloud**, the leading Italian SaaS for electronic invoicing. Manage invoices, credit notes, proformas, clients, suppliers, cost/revenue centers, and supplier expenses through natural language. Italy mandates B2B/B2C e-invoicing through the Sistema di Interscambio (SDI) — this server brings AI-assisted billing to that compliance-driven workflow.
 
@@ -48,7 +47,7 @@ MCP server that connects Claude (Desktop, Code, or any MCP client) to **FattureI
 
 ### Option 1 — Claude Desktop (MCPB bundle, recommended)
 
-1. Download the latest `fattureincloud.mcpb` from the [GitHub Releases page](https://github.com/aringad/fattureincloud-mcp/releases/latest).
+1. Download the latest `fattureincloud.mcpb` from the [GitHub Releases page](https://github.com/CTMobi/fattureincloud-mcp/releases/latest).
 2. Drag the `.mcpb` file onto Claude Desktop, or use **Settings → Extensions → Install from file**.
 3. When prompted, fill in your FattureInCloud API token, company ID, and (optional) sender email.
 
@@ -59,7 +58,7 @@ That's it — no Python setup, no virtualenv.
 For Claude Code users or any MCP client that reads `claude_desktop_config.json`-style configuration:
 
 ```bash
-pip install fattureincloud-mcp
+pip install ctmobi-fattureincloud-mcp
 ```
 
 Then add to your MCP client configuration (for Claude Desktop, `~/Library/Application Support/Claude/claude_desktop_config.json` on macOS or `%APPDATA%\Claude\claude_desktop_config.json` on Windows):
@@ -175,23 +174,22 @@ The label must already exist; centers are managed from FattureInCloud's web UI (
 
 ## Privacy & Data Handling
 
-- API calls go **directly** from your machine to FattureInCloud's servers (`api-v2.fattureincloud.it`). No data is routed through Mediaform or any third-party server.
+- API calls go **directly** from your machine to FattureInCloud's servers (`api-v2.fattureincloud.it`). No data is routed through CTMobi or any third-party server.
 - The local cache is plaintext JSON in your home directory. You control it.
 - Credentials live only in your `.env` (gitignored), shell, or MCP client `user_config`. They are never logged or transmitted to anyone other than FattureInCloud.
-- Full Privacy Policy: **https://media-form.it/privacy-policy.html**
-- See also [`docs/PRIVACY.md`](docs/PRIVACY.md) for a mirrored copy of the policy.
+- Full Privacy Policy: [`docs/PRIVACY.md`](docs/PRIVACY.md).
 
 ## Known issues
 
-- **Invoice duplication may fail for some clients.** A specific client configuration triggers a failure path that hasn't been reproduced yet. Workaround: duplicate manually from the FattureInCloud web panel. Tracked in [`docs/KNOWN_ISSUES.md`](docs/KNOWN_ISSUES.md) — please report a reproducible case via [GitHub issues](https://github.com/aringad/fattureincloud-mcp/issues).
+- **Invoice duplication may fail for some clients.** A specific client configuration triggers a failure path that hasn't been reproduced yet. Workaround: duplicate manually from the FattureInCloud web panel. Tracked in [`docs/KNOWN_ISSUES.md`](docs/KNOWN_ISSUES.md) — please report a reproducible case via [GitHub issues](https://github.com/CTMobi/fattureincloud-mcp/issues).
 
 ## Contributing
 
-Issues and pull requests welcome at https://github.com/aringad/fattureincloud-mcp.
+Issues and pull requests welcome at https://github.com/CTMobi/fattureincloud-mcp.
 
 For any code change:
 
-1. Fork and branch from `main` (`feat/...`, `fix/...`, `docs/...`).
+1. Fork and branch from `main-ctmobi` (`feat/...`, `fix/...`, `docs/...`).
 2. Run `pytest tests/` — all 39 tests must stay green.
 3. New code targeting cost-center / cache / new tools should ship with tests (target ≥80% coverage on new modules).
 4. Conventional commits style (`feat:`, `fix:`, `docs:`, `chore:`, `test:`).
@@ -199,11 +197,15 @@ For any code change:
 
 ## Security
 
-For vulnerability disclosure see [`SECURITY.md`](SECURITY.md). Preferred channel: [GitHub Security Advisories](https://github.com/aringad/fattureincloud-mcp/security/advisories/new).
+For vulnerability disclosure see [`SECURITY.md`](SECURITY.md). Preferred channel: [GitHub Security Advisories](https://github.com/CTMobi/fattureincloud-mcp/security/advisories/new).
 
 ## License
 
 MIT — see [`LICENSE`](LICENSE).
+
+## Credits
+
+This project is a fork of [aringad/fattureincloud-mcp](https://github.com/aringad/fattureincloud-mcp) by Mediaform s.c.r.l., released under the MIT license. The original copyright notice is kept in [`LICENSE`](LICENSE). CTMobi maintains this fork and merges upstream changes.
 
 ## Trademark
 
@@ -211,6 +213,6 @@ MIT — see [`LICENSE`](LICENSE).
 
 ## Author / Support
 
-- Maintainer: **[Mediaform s.c.r.l.](https://media-form.it)** — Genova, Italy
-- Issues: https://github.com/aringad/fattureincloud-mcp/issues
-- Email: assistenza@mediaform.it
+- Maintainer: **[CTMobi s.r.l.](https://www.ctmobi.it)** — Catania, Italy
+- Issues: https://github.com/CTMobi/fattureincloud-mcp/issues
+- Email: security@ctmobi.it

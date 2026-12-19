@@ -5,6 +5,8 @@ branding back into the files CTMobi maintains.
 """
 
 import json
+import re
+import subprocess
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -47,3 +49,73 @@ def test_manifest_identity():
         "https://github.com/CTMobi/fattureincloud-mcp/blob/main-ctmobi/docs/PRIVACY.md"
     ]
     assert data["name"] == "fattureincloud"
+
+
+# --- docs: README, SECURITY, PRIVACY, KNOWN_ISSUES ---------------------------
+
+UPSTREAM = re.compile(r"mediaform|media-form|aringad", re.I)
+# Files where Mediaform is named on purpose: the MIT notice, history, design docs, this file.
+ALLOWED_FILES = {"LICENSE", "CHANGELOG.md", "AUDIT_REPORT.md", "tests/test_branding.py"}
+ALLOWED_PREFIXES = ("docs/superpowers/",)
+SERVER_CREDIT = "fork of fattureincloud-mcp by Mediaform"
+
+
+def _readme_section(title: str) -> str:
+    text = (ROOT / "README.md").read_text()
+    start = text.index(f"\n## {title}\n")
+    end = text.find("\n## ", start + 1)
+    return text[start : end if end != -1 else len(text)]
+
+
+def _offending_lines() -> list[str]:
+    files = subprocess.run(
+        ["git", "ls-files"], cwd=ROOT, capture_output=True, text=True, check=True
+    ).stdout.split()
+    credits = _readme_section("Credits")
+    out = []
+    for path in files:
+        if path in ALLOWED_FILES or path.startswith(ALLOWED_PREFIXES):
+            continue
+        try:
+            text = (ROOT / path).read_text()
+        except (UnicodeDecodeError, FileNotFoundError):
+            continue
+        if path == "README.md":
+            text = text.replace(credits, "")
+        for n, line in enumerate(text.splitlines(), 1):
+            if path == "server.py" and SERVER_CREDIT in line:
+                continue
+            if UPSTREAM.search(line):
+                out.append(f"{path}:{n}: {line.strip()}")
+    return out
+
+
+def test_readme_mcp_name_matches_server_json():
+    name = json.loads((ROOT / "server.json").read_text())["name"]
+    assert f"<!-- mcp-name: {name} -->" in (ROOT / "README.md").read_text()
+
+
+def test_readme_credits_upstream():
+    credits = _readme_section("Credits")
+    assert "https://github.com/aringad/fattureincloud-mcp" in credits
+    assert "Mediaform s.c.r.l." in credits
+    assert "MIT" in credits
+
+
+def test_readme_install_uses_new_pypi_name():
+    assert "pip install ctmobi-fattureincloud-mcp" in (ROOT / "README.md").read_text()
+
+
+def test_privacy_names_ctmobi():
+    text = (ROOT / "docs/PRIVACY.md").read_text()
+    for s in (
+        "CTMobi s.r.l.",
+        "05039070874",
+        "Via Giovan Filippo Ingrassia 22, 95123 Catania",
+        "security@ctmobi.it",
+    ):
+        assert s in text
+
+
+def test_no_upstream_branding_outside_allowed_places():
+    assert _offending_lines() == []

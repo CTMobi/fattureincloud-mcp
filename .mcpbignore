@@ -41,6 +41,7 @@ docs/
 .env.example
 .python-version
 .mcpbignore
+.codacy.yml
 AUDIT_REPORT.md
 pyproject.toml
 requirements.txt

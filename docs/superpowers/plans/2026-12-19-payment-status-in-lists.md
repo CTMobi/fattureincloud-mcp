@@ -36,12 +36,14 @@ Test per 1, 2, 3, 5 in Task 1; per 4 in Task 2.
 ### Task 1: campi di pagamento negli elenchi
 
 **Files:**
+
 - Modify: `server.py` — nuovo helper vicino a `_payment_status` (~riga 197); handler `list_invoices` (~1163) e `list_received_documents` (riga dei `docs.append`); `description` dei due `Tool` (~733, ~999)
 - Modify: `manifest.json` — `description` di `list_invoices` e `list_received_documents` (aggiungere "with payment status per document")
 - Modify: `CHANGELOG.md`
 - Test: `tests/test_tools_payments.py`
 
 **Interfaces:**
+
 - Produces: `_payment_summary(doc: dict) -> dict` con chiavi esatte `payment_status`, `due_date`, `outstanding`.
 
 - [ ] **Step 1: Test dell'helper** (in `tests/test_tools_payments.py`, usando `_issued_doc` / `_rate` esistenti)
@@ -139,11 +141,13 @@ git commit -m "feat: stato di pagamento per riga in list_invoices e list_receive
 ### Task 2: refetch dei conti su mancato match
 
 **Files:**
+
 - Modify: `server.py:158-188` (`resolve_payment_account`)
 - Modify: `CHANGELOG.md`
 - Test: `tests/test_tools_payments.py`
 
 **Interfaces:**
+
 - Consumes: `cache.invalidate(resource, company_id)`, `fetch_payment_accounts(*, company_id)`.
 - Produces: `resolve_payment_account(value)` — firma e ritorno `(account, error)` invariati.
 

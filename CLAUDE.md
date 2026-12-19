@@ -2,7 +2,7 @@
 
 This file provides guidance to Claude Code (claude.ai/code) when working with code in this repository.
 
-MCP server (stdio) exposing the FattureInCloud API v2 as tools. CTMobi fork of `aringad/fattureincloud-mcp` (MIT); README.md has the user-facing tool list and semantics.
+MCP server (stdio) exposing the FattureInCloud (FIC) API v2 as tools. CTMobi fork of `aringad/fattureincloud-mcp` (MIT); README.md has the user-facing tool list and semantics.
 
 ## Commands
 
@@ -14,7 +14,8 @@ uv run --no-project --with-requirements requirements.txt --with pytest pytest -q
 ```
 
 - Tests are mock-only (no real FIC calls) and must stay green before any PR.
-- `./scripts/build.sh` builds `dist/fattureincloud.mcpb` (needs the `mcpb` CLI from npm and ideally `python3.12`, the interpreter Claude Desktop uses; override with `BUILD_PYTHON`).
+- `./scripts/build.sh` builds `dist/fattureincloud.mcpb`. It needs the `mcpb` CLI from npm.
+- `build.sh` prefers `python3.12`, the interpreter Claude Desktop uses. Override it with `BUILD_PYTHON`.
 - `./scripts/validate.sh` checks version coherence and that the packed bundle starts and serves exactly the tools in `manifest.json`. Run it after `build.sh` whenever tools or versions change.
 
 ## Git workflow
@@ -30,7 +31,10 @@ uv run --no-project --with-requirements requirements.txt --with pytest pytest -q
 - `mcp` is pinned `<2`: 2.x removed the `@list_tools()` / `@call_tool()` decorators and the server fails at import. `fattureincloud-python-sdk` is pinned `<3` because the error path reads its exception attributes.
 - Config is read from env **at import time** (`FIC_ACCESS_TOKEN`, `FIC_COMPANY_ID`, `FIC_SENDER_EMAIL`), and the SDK API clients (`issued_api`, `received_api`, `info_api`, ...) are module globals.
 - `cache.cached(resource)` wraps the registry fetchers (`fetch_cost_centers`, `fetch_revenue_centers`, `fetch_payment_accounts`, `fetch_vat_types`). It caches JSON per `company_id` for 24h and deliberately never persists an empty result, since it can't be told apart from a failed fetch.
-- Refusals and errors go back to the client as `_error(message, **extra)`, i.e. `{success: false, error}`. Never return a traceback: print it to stderr. Only an `ApiException` passes its status/reason/body through. Exception: the unknown-tool fallback at the end of `call_tool()` still returns plain text.
+- Refusals and errors go back to the client as `_error(message, **extra)`, i.e. `{success: false, error}`.
+  - Never return a traceback: print it to stderr.
+  - Only an `ApiException` passes its status/reason/body through.
+  - Exception: the unknown-tool fallback at the end of `call_tool()` still returns plain text.
 
 ## Adding or changing a tool
 
@@ -48,7 +52,13 @@ When releasing, bump the version in `pyproject.toml`, `manifest.json`, `server.j
 
 ## Testing pattern
 
-Because `server` reads env at import, every test module that exercises `server` has a `server_module` fixture that sets `FIC_*` env vars and `FIC_CACHE_DIR=tmp_path`, deletes `server` and `cache` from `sys.modules`, re-imports, then `patch.object(server.<api>, "<method>")`. Calls go through `asyncio.run(server.call_tool(name, args))` and the JSON in the returned `TextContent` is asserted. Copy an existing fixture rather than importing `server` at module top level.
+`server` reads env at import. So every test module that exercises `server` has a `server_module` fixture that:
+
+1. sets the `FIC_*` env vars and `FIC_CACHE_DIR=tmp_path`;
+2. deletes `server` and `cache` from `sys.modules` and re-imports them;
+3. mocks the SDK with `patch.object(server.<api>, "<method>")`.
+
+Tests call `asyncio.run(server.call_tool(name, args))` and assert the JSON in the returned `TextContent`. Copy an existing fixture rather than importing `server` at module top level.
 
 ## FattureInCloud API pitfalls (all hit in practice)
 

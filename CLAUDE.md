@@ -19,7 +19,7 @@ uv run --no-project --with-requirements requirements.txt --with pytest pytest -q
 
 ## Git workflow
 
-- PRs target `main-ctmobi`, not `main`. `origin/main` is stale; `upstream` is the original Mediaform repo.
+- PRs target `main-ctmobi`, not `main`. `origin/main` is stale; `upstream` (a local remote, if configured) is the original Mediaform repo.
 - Conventional commits (`feat:`, `fix:`, `docs:`, `chore:`, `test:`, `ci:`).
 - `tests/test_branding.py` fails if an upstream merge brings Mediaform branding back. Keep Mediaform's line in `LICENSE`.
 
@@ -30,7 +30,7 @@ uv run --no-project --with-requirements requirements.txt --with pytest pytest -q
 - `mcp` is pinned `<2`: 2.x removed the `@list_tools()` / `@call_tool()` decorators and the server fails at import. `fattureincloud-python-sdk` is pinned `<3` because the error path reads its exception attributes.
 - Config is read from env **at import time** (`FIC_ACCESS_TOKEN`, `FIC_COMPANY_ID`, `FIC_SENDER_EMAIL`), and the SDK API clients (`issued_api`, `received_api`, `info_api`, ...) are module globals.
 - `cache.cached(resource)` wraps the registry fetchers (`fetch_cost_centers`, `fetch_revenue_centers`, `fetch_payment_accounts`, `fetch_vat_types`). It caches JSON per `company_id` for 24h and deliberately never persists an empty result, since it can't be told apart from a failed fetch.
-- Refusals and errors go back to the client as `_error(message, **extra)`, i.e. `{success: false, error}`. Never return a traceback: print it to stderr. Only an `ApiException` passes its status/reason/body through.
+- Refusals and errors go back to the client as `_error(message, **extra)`, i.e. `{success: false, error}`. Never return a traceback: print it to stderr. Only an `ApiException` passes its status/reason/body through. Exception: the unknown-tool fallback at the end of `call_tool()` still returns plain text.
 
 ## Adding or changing a tool
 
@@ -48,7 +48,7 @@ When releasing, bump the version in `pyproject.toml`, `manifest.json`, `server.j
 
 ## Testing pattern
 
-Because `server` reads env at import, every test module has a `server_module` fixture that sets `FIC_*` env vars and `FIC_CACHE_DIR=tmp_path`, deletes `server` and `cache` from `sys.modules`, re-imports, then `patch.object(server.<api>, "<method>")`. Calls go through `asyncio.run(server.call_tool(name, args))` and the JSON in the returned `TextContent` is asserted. Copy an existing fixture rather than importing `server` at module top level.
+Because `server` reads env at import, every test module that exercises `server` has a `server_module` fixture that sets `FIC_*` env vars and `FIC_CACHE_DIR=tmp_path`, deletes `server` and `cache` from `sys.modules`, re-imports, then `patch.object(server.<api>, "<method>")`. Calls go through `asyncio.run(server.call_tool(name, args))` and the JSON in the returned `TextContent` is asserted. Copy an existing fixture rather than importing `server` at module top level.
 
 ## FattureInCloud API pitfalls (all hit in practice)
 

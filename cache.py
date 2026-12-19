@@ -45,7 +45,7 @@ def get(
         return None
     try:
         value = json.loads(path.read_text(encoding="utf-8"))
-    except (OSError, json.JSONDecodeError):
+    except (OSError, ValueError):  # JSONDecodeError and UnicodeDecodeError
         return None
     # An empty payload is a miss: either a failed fetch persisted by a version
     # before 2.1.0, or a registry that costs one cheap call to re-read.

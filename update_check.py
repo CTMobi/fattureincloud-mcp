@@ -23,7 +23,7 @@ REPO = "CTMobi/fattureincloud-mcp"
 LATEST_URL = f"https://api.github.com/repos/{REPO}/releases/latest"
 CACHE_RESOURCE = "latest_release"
 CACHE_SCOPE = "_global"
-TAG_RE = re.compile(r"^v(\d+)\.(\d+)\.(\d+)$")
+TAG_RE = re.compile(r"v([0-9]{1,6})\.([0-9]{1,6})\.([0-9]{1,6})")  # ASCII only, bounded
 
 _latest: str | None = None
 _thread: threading.Thread | None = None
@@ -41,7 +41,10 @@ def enabled() -> bool:
 
 
 def cached_latest() -> str | None:
-    value = cache.get(CACHE_RESOURCE, CACHE_SCOPE)
+    try:
+        value = cache.get(CACHE_RESOURCE, CACHE_SCOPE)
+    except (OSError, ValueError):  # unreadable cache: never block startup
+        return None
     return value if parse_tag(value) else None
 
 

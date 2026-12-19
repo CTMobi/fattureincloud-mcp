@@ -175,3 +175,15 @@ def test_fresh_cache_skips_the_network(uc):
             uc._thread.join(timeout=5)
     urlopen.assert_not_called()
     assert uc.current_latest() == "v9.2.0"
+
+
+def test_undecodable_cache_file_is_ignored(uc, tmp_path):
+    path = tmp_path / "_global" / "latest_release.json"
+    path.parent.mkdir(parents=True)
+    path.write_bytes(b'"\xff\xfe"')
+    assert uc.cached_latest() is None
+
+
+@pytest.mark.parametrize("tag", ["v\uff19.0.0", "v" + "9" * 5000 + ".0.0", "v1234567.0.0"])
+def test_parse_tag_accepts_only_short_ascii_numbers(uc, tag):
+    assert uc.parse_tag(tag) is None

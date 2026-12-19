@@ -2505,6 +2505,11 @@ async def main():
         await app.run(read, write, app.create_initialization_options())
 
 
-if __name__ == "__main__":
+def run():
+    """Console-script entry point: console scripts cannot await main()."""
     import asyncio
     asyncio.run(main())
+
+
+if __name__ == "__main__":
+    run()

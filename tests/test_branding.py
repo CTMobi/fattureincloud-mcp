@@ -3,6 +3,7 @@
 # These tests also catch a merge from upstream that brings Mediaform
 # branding back into the files CTMobi maintains.
 
+import ast
 import json
 import re
 import shutil
@@ -32,7 +33,7 @@ def test_console_script_unchanged():
     # Anchored: "ctmobi-fattureincloud-mcp = ..." must not satisfy it.
     text = (ROOT / "pyproject.toml").read_text()
     assert re.search(
-        rf'^\[project\.scripts\]\n{CONSOLE_SCRIPT} = "server:main"$', text, re.M
+        rf'^\[project\.scripts\]\n{CONSOLE_SCRIPT} = "server:run"$', text, re.M
     )
 
 
@@ -139,10 +140,21 @@ def test_no_upstream_branding_outside_allowed_places():
 def test_package_name_is_also_a_command():
     # uvx and registry clients run the command named like the package.
     text = (ROOT / "pyproject.toml").read_text()
-    assert re.search(r'^ctmobi-fattureincloud-mcp = "server:main"$', text, re.M)
+    assert re.search(r'^ctmobi-fattureincloud-mcp = "server:run"$', text, re.M)
 
 
 def test_readme_privacy_link_is_absolute():
     # The README is PyPI's long_description, where relative links break.
     url = json.loads((ROOT / "manifest.json").read_text())["privacy_policies"][0]
     assert f"- Full Privacy Policy: [`docs/PRIVACY.md`]({url})." in (ROOT / "README.md").read_text()
+
+
+def test_console_scripts_target_a_sync_function():
+    # A console script calls its target without awaiting it: an async target
+    # returns a coroutine and the command exits without starting the server.
+    targets = re.findall(r'^[\w-]+ = "server:(\w+)"$', (ROOT / "pyproject.toml").read_text(), re.M)
+    assert len(targets) == 2
+    tree = ast.parse((ROOT / "server.py").read_text())
+    funcs = {n.name: n for n in tree.body if isinstance(n, (ast.FunctionDef, ast.AsyncFunctionDef))}
+    for name in targets:
+        assert isinstance(funcs[name], ast.FunctionDef), f"server:{name} is async"

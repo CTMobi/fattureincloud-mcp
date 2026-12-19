@@ -49,8 +49,8 @@ Issues = "https://github.com/CTMobi/fattureincloud-mcp/issues"
 Author = "https://www.ctmobi.it"
 
 [project.scripts]
-fattureincloud-mcp = "server:main"
-ctmobi-fattureincloud-mcp = "server:main"
+fattureincloud-mcp = "server:run"
+ctmobi-fattureincloud-mcp = "server:run"
 
 [tool.setuptools]
 py-modules = ["server", "cache"]

@@ -178,3 +178,8 @@ def test_contacts_split_security_from_support():
     # Vulnerabilities go to security@, everything else to info@.
     assert "`security@ctmobi.it`" in (ROOT / "SECURITY.md").read_text()
     assert "- Email: <info@ctmobi.it>" in _readme_section("Author / Support")
+
+
+def test_security_address_only_in_security_md():
+    found = [path for path, text in _checked_texts() if "security@ctmobi.it" in text]
+    assert found == ["SECURITY.md"]

@@ -16,14 +16,18 @@ uv run --no-project --with-requirements requirements.txt --with pytest pytest -q
 - Tests are mock-only (no real FIC calls) and must stay green before any PR.
 - `./scripts/build.sh` builds `dist/fattureincloud.mcpb`. It needs the `mcpb` CLI from npm.
 - `build.sh` prefers `python3.12`, but the manifest launches plain `python3`, whichever one Claude Desktop resolves. Set `BUILD_PYTHON` to the target runtime's minor version, or bundled native wheels (e.g. `pydantic_core`) fail to import.
-- `./scripts/validate.sh` checks version coherence and imports the packed `server.py`, then compares `list_tools()` against `manifest.json`. It does not launch the stdio server. Run it after `build.sh` whenever tools or versions change.
-- `validate.sh` needs `mcpb`, `jq`, `unzip` and `python3`. Without them it prints `WARN`, skips the check and can still end `OK`, so read the warnings.
+- Run `./scripts/validate.sh` after `build.sh` whenever tools or versions change.
+  - It checks that the versions agree.
+  - It imports the packed `server.py` and compares `list_tools()` with `manifest.json`. It does not launch the stdio server.
+  - It needs `mcpb`, `jq`, `unzip` and `python3`. A missing one only prints a warning and skips its check, so the run can still end `OK`.
 
 ## Git workflow
 
 - PRs target `main-ctmobi`, not `main`. `origin/main` is stale; `upstream` (a local remote, if configured) is the original project.
 - Conventional commits (`feat:`, `fix:`, `docs:`, `chore:`, `test:`, `ci:`).
-- `tests/test_branding.py` fails if the upstream name appears in a tracked file outside its allow-list (`LICENSE`, `CHANGELOG.md`, `AUDIT_REPORT.md`, the README's Credits section). Keep the original copyright line in `LICENSE`, and don't name the upstream in new files such as this one.
+- `tests/test_branding.py` fails if a tracked file names the upstream project.
+  - Allowed places: `LICENSE`, `CHANGELOG.md`, `AUDIT_REPORT.md` and the README's Credits section.
+  - Keep the original copyright line in `LICENSE`. Don't name the upstream in new files such as this one.
 
 ## Architecture
 
@@ -71,7 +75,10 @@ Tests call `asyncio.run(server.call_tool(name, args))` and assert the JSON in th
 - Rebuild paths must echo lines, `payment_terms.type`, `payment_method` and `ei_data` as stored. Rebuilding from a few fields silently drops data.
   - `update_document` modifies the stored document: when the lines are untouched it echoes them with their `id`, and it leaves the stored amount modifiers out of the PUT.
   - `duplicate_invoice` and `convert_proforma_to_invoice` create a new document: they strip line `id`s and copy the amount modifiers (`_amount_modifiers_of`).
-- Issued-document creation paths send `options.fix_payments` so FIC sizes the installment, since the local total ignores ritenuta, cassa, rivalsa, bollo and split payment. `update_document` sends it only when it rebuilds the installment. `create_received_document` sends no `options`: it builds one explicit installment from net + VAT.
+- `options.fix_payments` makes FIC size the installment. The local total ignores ritenuta, cassa, rivalsa, bollo and split payment.
+  - Issued-document creation paths always send it.
+  - `update_document` sends it only when it rebuilds the installment.
+  - `create_received_document` sends no `options`: it builds one explicit installment from net + VAT.
 - Received document types are `expense | passive_credit_note | passive_delivery_note | self_invoice` (`credit_note` is only an accepted alias).
 - When behaviour is unclear, check the official OpenAPI spec (`fattureincloud/openapi-fattureincloud`). CHANGELOG entries cite its line numbers.
 

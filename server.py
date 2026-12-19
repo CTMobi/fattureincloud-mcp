@@ -157,11 +157,29 @@ def fetch_payment_accounts(*, company_id):
 
 def resolve_payment_account(value):
     """Resolve a `payment_account` argument (numeric id or account name)
-    against the cached account list. Returns (account, error_message)."""
+    against the cached account list. Returns (account, error_message).
+
+    A value that matches nothing is looked up once more in a freshly read
+    registry, so an account created after the last read is found without
+    waiting for the 24h cache to expire."""
     accounts = fetch_payment_accounts(company_id=COMPANY_ID)
     if not accounts:
+        # never cached, so this read already came from the API: no refetch
         return None, ("L'anagrafica conti (/info/payment_accounts) è vuota: nessun conto "
                       "a cui associare il pagamento.")
+    account, error, retryable = _match_payment_account(accounts, value)
+    if retryable:
+        cache.invalidate("payment_accounts", COMPANY_ID)
+        accounts = fetch_payment_accounts(company_id=COMPANY_ID)
+        account, error, _ = _match_payment_account(accounts, value)
+    return account, error
+
+
+def _match_payment_account(accounts, value):
+    """Match `value` (id or name) against `accounts`. Returns (account,
+    error_message, retryable): retryable is True only when a fresher registry
+    could hold the account, i.e. an id or a non-blank name that matches none;
+    an ambiguous or blank name would not resolve better there."""
     names = [a["name"] for a in accounts]
 
     is_id = (isinstance(value, int) and not isinstance(value, bool)) or (
@@ -171,19 +189,19 @@ def resolve_payment_account(value):
         wanted = int(value)
         for a in accounts:
             if a["id"] == wanted:
-                return a, None
-        return None, f"payment_account con id {wanted} non esiste. Disponibili: {names}."
+                return a, None, False
+        return None, f"payment_account con id {wanted} non esiste. Disponibili: {names}.", True
 
     wanted = str(value).strip().lower()
     exact = [a for a in accounts if (a["name"] or "").strip().lower() == wanted]
     if len(exact) == 1:
-        return exact[0], None
+        return exact[0], None, False
     partial = [a for a in accounts if wanted and wanted in (a["name"] or "").lower()]
     if len(partial) == 1:
-        return partial[0], None
+        return partial[0], None, False
     if len(partial) > 1:
-        return None, f"payment_account '{value}' ambiguo: {[a['name'] for a in partial]}."
-    return None, f"payment_account '{value}' non esiste. Disponibili: {names}."
+        return None, f"payment_account '{value}' ambiguo: {[a['name'] for a in partial]}.", False
+    return None, f"payment_account '{value}' non esiste. Disponibili: {names}.", bool(wanted)
 
 
 def _enum_value(value):

@@ -4373,3 +4373,83 @@ def test_list_invoices_tolerates_installment_without_amount(server_module):
         row = json.loads(_run(server.call_tool("list_invoices", {"year": 2026}))[0].text)["documents"][0]
     assert row["total"] == 1220.0
     assert row["outstanding"] == 1220.0
+
+
+# --------------------------------------------------------------------------
+# payment account refetch on a miss
+
+NEW_ACCOUNT = {"id": 112, "name": "Carta aziendale", "type": "standard", "virtual": False}
+
+
+def test_resolve_payment_account_refetches_on_miss(server_module):
+    server = server_module
+    import cache as cache_mod; cache_mod.invalidate_all(100)
+    server.fetch_payment_accounts(company_id=100)  # popola la cache con ACCOUNTS
+    with patch.object(server.info_api, "list_payment_accounts",
+                      return_value=_accounts_response(ACCOUNTS + [NEW_ACCOUNT])) as call:
+        account, error = server.resolve_payment_account("Carta aziendale")
+    assert error is None and account["id"] == 112
+    assert call.call_count == 1
+    assert server.fetch_payment_accounts(company_id=100)[-1]["id"] == 112  # cache aggiornata
+
+
+def test_resolve_payment_account_no_refetch_on_hit(server_module):
+    server = server_module
+    import cache as cache_mod; cache_mod.invalidate_all(100)
+    server.fetch_payment_accounts(company_id=100)
+    with patch.object(server.info_api, "list_payment_accounts") as call:
+        account, _ = server.resolve_payment_account(110)
+    assert account["id"] == 110
+    call.assert_not_called()
+
+
+def test_resolve_payment_account_still_missing_after_refetch(server_module):
+    server = server_module
+    import cache as cache_mod; cache_mod.invalidate_all(100)
+    server.fetch_payment_accounts(company_id=100)
+    with patch.object(server.info_api, "list_payment_accounts",
+                      return_value=_accounts_response(ACCOUNTS)) as call:
+        account, error = server.resolve_payment_account(999)
+    assert account is None and "999" in error
+    assert call.call_count == 1
+
+
+def test_resolve_payment_account_no_refetch_on_ambiguous(server_module):
+    server = server_module
+    import cache as cache_mod; cache_mod.invalidate_all(100)
+    server.fetch_payment_accounts(company_id=100)
+    with patch.object(server.info_api, "list_payment_accounts") as call:
+        account, error = server.resolve_payment_account("a")  # Banca Intesa e Cassa contanti
+    assert account is None and "ambiguo" in error
+    call.assert_not_called()
+
+
+def test_resolve_payment_account_no_refetch_on_empty_registry(server_module):
+    server = server_module
+    import cache as cache_mod; cache_mod.invalidate_all(100)
+    with patch.object(server.info_api, "list_payment_accounts",
+                      return_value=_accounts_response([])) as call:
+        account, error = server.resolve_payment_account(110)
+    assert account is None and "vuota" in error
+    assert call.call_count == 1  # un registro vuoto non va in cache: la prima lettura era già fresca
+
+
+def test_resolve_payment_account_no_refetch_on_blank_name(server_module):
+    server = server_module
+    import cache as cache_mod; cache_mod.invalidate_all(100)
+    server.fetch_payment_accounts(company_id=100)
+    with patch.object(server.info_api, "list_payment_accounts") as call:
+        account, error = server.resolve_payment_account("   ")
+    assert account is None and error
+    call.assert_not_called()
+
+
+def test_resolve_payment_account_refetch_failure_propagates(server_module):
+    server = server_module
+    import cache as cache_mod; cache_mod.invalidate_all(100)
+    server.fetch_payment_accounts(company_id=100)
+    with patch.object(server.info_api, "list_payment_accounts",
+                      side_effect=RuntimeError("503")) as call:
+        with pytest.raises(RuntimeError):
+            server.resolve_payment_account(999)
+    assert call.call_count == 1

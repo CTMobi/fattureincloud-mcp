@@ -1,0 +1,143 @@
+# Publishes vX.Y.Z with fattureincloud-X.Y.Z.mcpb when a push to main-ctmobi
+# changes the version (the PR carries the bump: see release-check.yml).
+#
+# A rerun resumes: a tag or draft on this commit, or a Release without the
+# bundle, is completed; a tag or draft on another commit is an error.
+# No workflow-level concurrency: a queued run would be replaced and never
+# publish its version. Only "latest", shared by all runs, is serialized.
+name: release
+
+on:
+  push:
+    branches: [main-ctmobi]
+
+permissions: {}
+
+jobs:
+  publish:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write  # tag + Release
+    outputs:
+      version: ${{ steps.version.outputs.version }}
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803  # v6
+        with:
+          fetch-depth: 0  # the 'before' commit and the tags
+          persist-credentials: false
+
+      - name: Did the version change?
+        id: version
+        env:
+          BEFORE: ${{ github.event.before }}
+        run: |
+          version=$(python3 scripts/release_tools.py needs-release --before "$BEFORE")
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+          if [[ -z "$version" ]]; then echo "version unchanged: nothing to release"; fi
+
+      - name: Version points and changelog agree
+        if: steps.version.outputs.version != ''
+        env:
+          VERSION: ${{ steps.version.outputs.version }}
+        run: |
+          current=$(python3 scripts/release_tools.py current)
+          if [[ "$current" != "$VERSION" ]]; then
+            echo "::error::version points say $current, expected $VERSION"; exit 1
+          fi
+          python3 scripts/release_tools.py notes "$VERSION" > "$RUNNER_TEMP/notes.md"
+
+      - name: State of the release
+        id: state
+        if: steps.version.outputs.version != ''
+        env:
+          TAG: v${{ steps.version.outputs.version }}
+          ASSET: fattureincloud-${{ steps.version.outputs.version }}.mcpb
+        run: |
+          # The list includes drafts, which have no tag yet.
+          releases=$(gh api --paginate "repos/$GH_REPO/releases?per_page=100" \
+            --jq '[.[] | select(.tag_name == env.TAG)]' | jq -s 'add // []')
+          count=$(jq length <<<"$releases")
+          if (( count > 1 )); then echo "::error::$count releases for $TAG"; exit 1; fi
+
+          tag_sha=$(git rev-parse -q --verify "refs/tags/$TAG^{commit}" || true)
+          if [[ -n "$tag_sha" && "$tag_sha" != "$GITHUB_SHA" ]]; then
+            echo "::error::tag $TAG already points at $tag_sha, not $GITHUB_SHA"; exit 1
+          fi
+
+          if (( count == 0 )); then
+            echo "mode=create" >> "$GITHUB_OUTPUT"; exit 0
+          fi
+          draft=$(jq -r '.[0].draft' <<<"$releases")
+          target=$(jq -r '.[0].target_commitish' <<<"$releases")
+          if [[ "$draft" == "true" && "$target" != "$GITHUB_SHA" ]]; then
+            echo "::error::draft $TAG targets $target, not $GITHUB_SHA"; exit 1
+          fi
+          has_asset=$(jq --arg a "$ASSET" '[.[0].assets[] | select(.name == $a and .state == "uploaded")] | length' <<<"$releases")
+          if [[ "$draft" == "false" && "$has_asset" -gt 0 ]]; then
+            echo "$TAG already published with $ASSET"
+            echo "mode=done" >> "$GITHUB_OUTPUT"
+          else
+            echo "mode=resume" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Install uv and mcpb
+        if: steps.state.outputs.mode == 'create' || steps.state.outputs.mode == 'resume'
+        run: |
+          pipx install uv==0.12.8
+          npm install -g @anthropic-ai/mcpb@2.1.2
+
+      - name: Test, build and validate
+        if: steps.state.outputs.mode == 'create' || steps.state.outputs.mode == 'resume'
+        env:
+          VALIDATE_STRICT: "1"
+          VERSION: ${{ steps.version.outputs.version }}
+        run: |
+          uv lock --check
+          uv run --no-project --with-requirements requirements.txt --with pytest pytest -q tests/
+          ./scripts/build.sh
+          ./scripts/validate.sh
+          cp dist/fattureincloud.mcpb "fattureincloud-$VERSION.mcpb"
+
+      - name: Create the release
+        if: steps.state.outputs.mode == 'create'
+        env:
+          VERSION: ${{ steps.version.outputs.version }}
+        run: |
+          gh release create "v$VERSION" "fattureincloud-$VERSION.mcpb" \
+            --target "$GITHUB_SHA" --title "v$VERSION" \
+            --notes-file "$RUNNER_TEMP/notes.md" --latest=false
+
+      - name: Complete the release
+        if: steps.state.outputs.mode == 'resume'
+        env:
+          VERSION: ${{ steps.version.outputs.version }}
+        run: |
+          gh release upload "v$VERSION" "fattureincloud-$VERSION.mcpb" --clobber
+          # Without --latest=false, publishing a draft would also mark it latest.
+          gh release edit "v$VERSION" --draft=false --latest=false
+
+  latest:
+    needs: publish
+    if: needs.publish.outputs.version != ''
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write  # mark latest
+    # Serialized, never cancelled: each run reads the list only once inside the
+    # group, so two runs cannot interleave and set an older release as latest.
+    concurrency:
+      group: release-latest
+      cancel-in-progress: false
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+    steps:
+      - name: Mark the highest version as latest
+        run: |
+          max=$(gh release list --exclude-drafts --limit 1000 --json tagName --jq '.[].tagName' \
+            | grep -E '^v[0-9]+\.[0-9]+\.[0-9]+$' | sort -V | tail -n 1)
+          if [[ -z "$max" ]]; then echo "::error::no published release"; exit 1; fi
+          gh release edit "$max" --latest
+          echo "latest: $max"

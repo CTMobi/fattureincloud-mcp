@@ -49,7 +49,8 @@ Un `.mcpb` installato da file non si aggiorna da solo. La specifica MCPB non pre
 - **Tag esistenti:** `v1.8.0`, `v1.9.0` e `v2.0.0` esistono solo nei clone locali, ereditati da upstream. Su `origin` non c'è nessun tag.
 - **Commit:** il repo usa già Conventional Commits. Sono permessi merge commit, squash e rebase.
 - **Divieto di branding:** `tests/test_branding.py` fallisce se un file tracciato nomina il progetto upstream. Questo vale anche per i file nuovi, workflow e script compresi.
-- **Privacy:** `docs/PRIVACY.md` oggi dice che il server parla solo con l'API di FattureInCloud. L'avviso di aggiornamento aggiunge una chiamata a GitHub.
+- **Privacy:** `docs/PRIVACY.md` e la `long_description` di `manifest.json` ("no data is routed through third-party servers") oggi dicono che il server parla solo con l'API di FattureInCloud. L'avviso di aggiornamento aggiunge una chiamata a GitHub. Con `uv`, inoltre, Claude Desktop scarica le dipendenze da PyPI al momento dell'installazione.
+- **CI esistente:** in `.github/workflows/` ci sono solo i workflow di Claude. Test, build e validate oggi non girano su nessuna PR.
 
 ## Approcci considerati
 
@@ -64,16 +65,17 @@ Per il packaging si è scelto il tipo server **`uv`** (manifest `0.4`) invece de
 
 ### Regole di versione (SemVer)
 
-Il livello del bump si legge dal **titolo della PR**, che con lo squash diventa il commit:
+Il livello del bump si legge solo dal **titolo della PR**. Il titolo è l'unica cosa che il check può leggere e che non dipende dal metodo di merge. Un `BREAKING CHANGE:` nel corpo della PR o dei commit non conta: un cambio incompatibile si segnala con il `!`.
 
 | Titolo PR | Bump | Release |
-|---|---|---|
-| `tipo!: …`, oppure `BREAKING CHANGE:` nel corpo | major | sì |
+| --- | --- | --- |
+| `tipo!: …` | major | sì |
 | `feat: …` | minor | sì |
 | `fix: …`, `perf: …` | patch | sì |
 | `docs:`, `test:`, `ci:`, `chore:`, `refactor:`, `style:`, `build:` | nessuno | no |
 
 Cosa conta come major per questo server:
+
 - un tool rimosso o rinominato;
 - un argomento rimosso, rinominato, o diventato obbligatorio;
 - un campo della risposta rimosso o rinominato;
@@ -101,29 +103,46 @@ Il check fallisce se una di queste condizioni non vale:
 
 1. I 4 punti versione e il primo titolo `## v` del changelog coincidono.
 2. Se il titolo della PR richiede una release:
-   - la versione è esattamente il bump giusto dell'ultimo tag `v*` su `origin`;
+   - la versione è esattamente il bump giusto dell'ultimo tag `v*` su `origin`, dove "ultimo" vuol dire in ordine semver (`git tag --sort=-v:refname`), non per data;
    - non esiste ancora un tag con quella versione;
    - la sezione del changelog per quella versione non è vuota.
 3. Se il titolo della PR non richiede una release, la versione non cambia rispetto a `main-ctmobi`.
 4. Il titolo della PR rispetta Conventional Commits.
 
+5. Test (`pytest`), build (`scripts/build.sh`) e validazione (`scripts/validate.sh`) passano. Così il bundle `uv` viene validato prima del merge, e su `main-ctmobi` non può arrivare una versione bumpata che poi non si builda.
+
 Il check gira di nuovo anche quando cambia il titolo della PR (`edited`).
 
-**Check obbligatorio (deciso dall'utente).** `release-check` diventa un required status check tramite un **ruleset del solo repo** `fattureincloud-mcp`, applicato a `main-ctmobi`. `CTMobiforce` non va toccato: vale per tutta l'organizzazione e bloccherebbe gli altri repo. Il ruleset lo crea a mano un admin del repo, dopo il primo run del check, perché GitHub propone come check solo quelli che hanno già girato. È un passo manuale del piano. Fino ad allora vale anche la difesa del workflow di release: se versione e tag non sono coerenti, fallisce senza creare né tag né Release. Si recupera con una nuova PR che corregge la versione.
+Vincoli di sicurezza del workflow (il repo è pubblico e accetta PR da fork):
+
+- trigger `pull_request`, **mai** `pull_request_target`;
+- `permissions: contents: read`;
+- titolo e corpo della PR si passano solo tramite `env:` (`PR_TITLE: ${{ github.event.pull_request.title }}`) e si leggono come `"$PR_TITLE"`, mai interpolati dentro `run:`;
+- il checkout scarica i tag (`fetch-depth: 0` o `git fetch --tags`), altrimenti il check vedrebbe sempre il caso "nessun tag".
+
+**Check obbligatorio (deciso dall'utente).** `release-check` diventa un required status check tramite un **ruleset del solo repo** `fattureincloud-mcp`, applicato a `main-ctmobi`. `CTMobiforce` non va toccato: vale per tutta l'organizzazione e bloccherebbe gli altri repo. Il ruleset lo crea a mano un admin del repo, dopo il primo run del check, perché GitHub propone come check solo quelli che hanno già girato. Il ruleset deve attivare anche **"Require branches to be up to date before merging"**: senza questa opzione, due PR con la stessa versione passano il check entrambe e la seconda entra senza un nuovo controllo. È un passo manuale del piano. Fino ad allora vale anche la difesa del workflow di release: se versione e tag non sono coerenti, fallisce senza creare né tag né Release. Si recupera con una nuova PR che corregge la versione.
 
 Prima release: su `origin` non c'è nessun tag. *Decisione mia:* quando non c'è alcun tag `v*`, la versione su `main-ctmobi` conta come non ancora rilasciata. Per una PR con release, quindi, la versione attesa è quella stessa versione, senza bump, e le voci si aggiungono alla sua sezione del changelog. La PR che costruisce questo sistema entra così nella sezione `v2.1.0`, e la prima Release è `v2.1.0`. Da lì in poi i confronti usano i tag.
 
 ### Workflow di release (`release.yml`, su `push` a `main-ctmobi`)
 
-1. Legge la versione da `pyproject.toml`. Se il tag `vX.Y.Z` esiste già, si ferma con successo: il workflow è idempotente e i merge senza release non fanno nulla.
+1. Decide se c'è una release confrontando la versione in `pyproject.toml` con quella del commit `github.event.before`, cioè la punta di `main-ctmobi` prima del push. Non usa `HEAD^1`: con un merge rebase di più commit, il bump potrebbe stare in un commit intermedio.
+   - Versione invariata: nessuna release, il workflow finisce con successo.
+   - Versione cambiata: si procede.
 2. Verifica che i 4 punti e il changelog coincidano, con lo stesso controllo del check sulla PR.
-3. Esegue i test (`pytest`).
-4. Esegue il build (`scripts/build.sh`) e la validazione (`scripts/validate.sh`). In CI, l'assenza di `mcpb`, `jq` o `unzip` deve far fallire la validazione, non solo produrre un avviso.
-5. Crea il tag annotato `vX.Y.Z` sul commit del merge e lo pusha.
-6. Crea la GitHub Release `vX.Y.Z`:
+3. L'idempotenza si basa sulla **Release completa**, non sul tag. Si legge lo stato di `vX.Y.Z`:
+   - esiste la Release con il bundle allegato: è un re-run di un lavoro già finito, quindi successo senza fare nulla;
+   - il tag esiste e punta a un commit diverso dal merge corrente: **errore**, perché la versione è già stata usata da un'altra modifica;
+   - il tag esiste sul commit giusto ma la Release manca o è senza bundle: si riprende dal passo 6;
+   - nessun tag: si procede dal passo 4.
+4. Esegue di nuovo test, build e validazione, come difesa. In CI l'assenza di `mcpb`, `jq` o `unzip` deve far fallire la validazione, non solo produrre un avviso.
+5. Il bundle si chiama `fattureincloud-X.Y.Z.mcpb`.
+6. Crea in un solo passo tag e Release con `gh release create vX.Y.Z --target <sha del merge>`:
    - corpo: la sezione del changelog per quella versione;
-   - allegato: il bundle, con nome `fattureincloud-X.Y.Z.mcpb`;
+   - allegato: il bundle;
    - marcata come "latest".
+
+   Se la Release esiste già senza bundle, il workflow carica solo l'allegato.
 
 Permessi: `contents: write` e basta. Concorrenza: un solo run di release alla volta (`concurrency` senza cancellazione).
 
@@ -139,6 +158,7 @@ Permessi: `contents: write` e basta. Concorrenza: un solo run di release alla vo
 *Decisione mia:* `uv.lock` va committato e incluso nel bundle. `uv run` lo rispetta, quindi ogni utente installa le stesse versioni testate in CI. Il check della PR esegue `uv lock --check`. `bump.sh` rigenera il lock, perché la versione del progetto vi compare.
 
 **Verifica manuale obbligatoria, come primo passo del piano:**
+
 1. Costruire il bundle `uv` prima di tutto il resto.
 2. Installarlo su un Mac e su Windows, sopra la versione `0.3` già installata.
 3. Controllare quattro cose:
@@ -161,10 +181,16 @@ Il workflow non può fare questa verifica. *Decisione mia:* se fallisce, ci si f
   - nelle `instructions` del server MCP, inviate all'initialize, solo se il dato era in cache;
   - in un campo `aggiornamento` della risposta di `get_company_info`, con versione disponibile e URL della Release, usando il dato più recente;
   - su stderr.
+- Dalla risposta di GitHub si usa solo `tag_name`, ed è valido solo se corrisponde a `^v\d+\.\d+\.\d+$`. L'URL si costruisce in locale (`https://github.com/CTMobi/fattureincloud-mcp/releases/tag/vX.Y.Z`). `html_url`, `body` e ogni altro campo non si copiano mai: finirebbero nelle `instructions` lette dal modello.
+- Il valore letto dalla cache si valida con la stessa regola, perché anche il file su disco è un input.
+- Le versioni si confrontano come tuple di interi, mai come stringhe (`"2.10.0" < "2.9.0"` come stringa).
+- Il controllo in background non scrive mai su stdout, che è il canale del trasporto stdio. Scrive solo su stderr.
 - **Opt-out:** con `FIC_UPDATE_CHECK=0` non parte nessuna chiamata. *Decisione mia:* il controllo è attivo di default, perché senza di esso gli esterni non hanno modo di saperlo. Va esposto anche come `user_config` opzionale nel manifest.
 - La richiesta non contiene token, company id né altri dati. Contiene solo lo User-Agent generico `fattureincloud-mcp/X.Y.Z`.
 - La versione in esecuzione si legge da una sola fonte. *Decisione del builder:* `importlib.metadata` oppure una costante aggiornata da `bump.sh`, purché il check della PR la tenga allineata.
-- `docs/PRIVACY.md` (sezione Third parties) va aggiornato: chiamata a GitHub, cosa contiene, come disattivarla.
+- Privacy da aggiornare:
+  - `docs/PRIVACY.md`, sezione Third parties: la chiamata a GitHub, cosa contiene e come disattivarla; il download delle dipendenze da PyPI che Claude Desktop fa all'installazione del bundle `uv`;
+  - la `long_description` di `manifest.json`, che oggi dice "no data is routed through third-party servers" e contraddirebbe `PRIVACY.md`.
 
 ### Documentazione
 
@@ -178,4 +204,9 @@ Il workflow non può fare questa verifica. *Decisione mia:* se fallisce, ci si f
 - Come estrarre la sezione del changelog.
 - Le action GitHub da usare. Preferire `gh` CLI, già presente sui runner, ad action di terzi.
 - I nomi dei job e dei file, con un vincolo: nessuno deve nominare l'upstream.
-- I test per `bump.sh` e per il confronto di versione dell'avviso: almeno un test ciascuno, nella suite `pytest` esistente o come self-check.
+- I test, nella suite `pytest` esistente o come self-check. Almeno uno per ciascuno di questi casi:
+  - `bump.sh`;
+  - estrazione della sezione del changelog;
+  - calcolo della versione attesa nel check, compreso il caso "nessun tag" (prima release);
+  - confronto di versioni dell'avviso;
+  - cache dell'avviso: non salva errori e valida il formato.

@@ -1,0 +1,181 @@
+# Regole di versioning e release automatiche — design
+
+Data: 2026-12-19. Stato: in revisione.
+
+## Perché
+
+Il server lo installano due gruppi:
+
+- i colleghi CTMobi, sul piano Claude aziendale;
+- utenti esterni, che lo prendono dal repo pubblico.
+
+L'artefatto distribuito è il bundle `.mcpb` per Claude Desktop.
+
+Oggi le release non hanno regole:
+
+- la versione si cambia a mano in 4 punti più il titolo del changelog;
+- su `origin` non c'è nessun tag e nessuna GitHub Release;
+- `v2.1.0` ha accumulato tre PR e non è mai uscita;
+- il bundle si builda a mano su un Mac, con il Python di quella macchina.
+
+Un `.mcpb` installato da file non si aggiorna da solo. La specifica MCPB non prevede un URL di aggiornamento. Chi lo usa non sa che esiste una versione nuova.
+
+## Obiettivi
+
+1. Regole di versione scritte e verificate da una macchina, non lasciate alla memoria.
+2. Ogni merge su `main-ctmobi` che cambia il server produce una release pubblica: tag `vX.Y.Z`, poi GitHub Release con il `.mcpb` allegato e le note del changelog.
+3. Un solo `.mcpb` che funziona su macOS (Intel e ARM), Windows e Linux.
+4. Chi usa una versione vecchia se ne accorge dal server stesso.
+
+## Non-obiettivi
+
+- Pubblicare su PyPI o sul registry MCP. `server.json` resta com'è e va solo tenuto allineato di versione.
+- Automatizzare il caricamento sull'allowlist dell'organizzazione Claude. Non c'è un modo documentato per farlo: l'admin carica a mano il `.mcpb` della Release con "Upload new version".
+- Rientrare nella directory ufficiale di Claude, che non accetta più MCPB: la strada sarebbe un plugin. Se servirà, sarà un lavoro separato.
+- Generare il changelog dai commit. Le voci restano scritte a mano.
+
+## Anti-obiettivi (fallimento anche se "funziona")
+
+- Un bot che scrive su `main-ctmobi` aggirando il ruleset `CTMobiforce` (PR + 1 approvazione).
+- Una Release il cui `.mcpb` non si avvia su Mac o Windows.
+- Una Release la cui versione non coincide in tutti i file, compreso il `manifest.json` dentro il bundle.
+- L'avviso di aggiornamento che rallenta o blocca l'avvio quando GitHub non risponde, o che manda a GitHub dati diversi dalla semplice richiesta.
+
+## Vincoli trovati
+
+- **Ruleset `CTMobiforce`** (organizzazione, attivo sul branch di default): PR obbligatoria con 1 approvazione e review dei code owner; vieta i force push e le cancellazioni. Lo aggira solo l'app Lovable. Quindi il `GITHUB_TOKEN` di un workflow non può pushare su `main-ctmobi`. Il ruleset riguarda solo i branch, per cui creare tag e Release con il `GITHUB_TOKEN` funziona.
+- **Dipendenze native:** oggi `build.sh` installa in `lib/` le wheel della macchina di build (`pydantic_core`). Il bundle funziona quindi solo su quel sistema operativo, con quella versione minore di Python, anche se il manifest dichiara `darwin`, `linux` e `win32`.
+- **Dove sta la versione:** `pyproject.toml` (`project.version`), `manifest.json` (`version`), `server.json` (`version` e `packages[0].version`), più il primo titolo `## vX.Y.Z` di `CHANGELOG.md`.
+- **Tag esistenti:** `v1.8.0`, `v1.9.0` e `v2.0.0` esistono solo nei clone locali, ereditati da upstream. Su `origin` non c'è nessun tag.
+- **Commit:** il repo usa già Conventional Commits. Sono permessi merge commit, squash e rebase.
+- **Divieto di branding:** `tests/test_branding.py` fallisce se un file tracciato nomina il progetto upstream. Questo vale anche per i file nuovi, workflow e script compresi.
+- **Privacy:** `docs/PRIVACY.md` oggi dice che il server parla solo con l'API di FattureInCloud. L'avviso di aggiornamento aggiunge una chiamata a GitHub.
+
+## Approcci considerati
+
+1. **La PR alza la versione, il merge rilascia. Scelto.** Ogni PR contiene il bump, fatto con uno script. Un check sulla PR ne verifica la coerenza. Al merge un workflow crea tag, bundle e Release. Nessun bot scrive sul branch protetto e il changelog scritto a mano resta. Costo: due PR aperte insieme chiedono la stessa versione, e la seconda deve fare rebase e rifare il bump.
+2. **Il bot calcola la versione e committa dopo il merge.** Non dà conflitti tra PR, ma serve una GitHub App che aggiri `CTMobiforce` sul branch di default. È una modifica da admin dell'organizzazione e lascia un bot che scrive senza review. Scartato.
+3. **release-please.** Accumula le modifiche in una PR di release, mentre l'utente vuole una release a ogni merge. Scartato.
+4. **Versione solo nel tag, iniettata al build.** I file nel repo mostrerebbero una versione vecchia e il `CHANGELOG.md` obbligatorio non avrebbe più un posto. Scartato.
+
+Per il packaging si è scelto il tipo server **`uv`** (manifest `0.4`) invece del build su un runner macOS. Un solo bundle vale per tutte le piattaforme, le dipendenze le installa Claude Desktop con uv e all'utente non serve Python. Il build su runner macOS lascerebbe fuori Windows e legherebbe il bundle a una versione di Python.
+
+## Design
+
+### Regole di versione (SemVer)
+
+Il livello del bump si legge dal **titolo della PR**, che con lo squash diventa il commit:
+
+| Titolo PR | Bump | Release |
+|---|---|---|
+| `tipo!: …`, oppure `BREAKING CHANGE:` nel corpo | major | sì |
+| `feat: …` | minor | sì |
+| `fix: …`, `perf: …` | patch | sì |
+| `docs:`, `test:`, `ci:`, `chore:`, `refactor:`, `style:`, `build:` | nessuno | no |
+
+Cosa conta come major per questo server:
+- un tool rimosso o rinominato;
+- un argomento rimosso, rinominato, o diventato obbligatorio;
+- un campo della risposta rimosso o rinominato;
+- un cambio di significato che rompe chi legge la risposta.
+
+Un nuovo tool, un nuovo argomento opzionale o un nuovo campo nella risposta sono minor.
+
+Una PR può avere un tipo senza release che però tocca codice distribuito. Esempio: un `refactor:` su `server.py`, che cambia il comportamento senza cambiare l'interfaccia. In quel caso l'autore deve sceglierle un tipo con release. Il check non prova a indovinarlo: si fida del titolo.
+
+*Decisione mia:* l'utente ha detto "ogni merge produce una release". Escludo i tipi che non toccano il server (docs, test, ci, chore…), perché ogni release costa all'admin un caricamento manuale sull'allowlist.
+
+### `scripts/bump.sh patch|minor|major`
+
+- Legge la versione corrente da `pyproject.toml` e calcola la successiva.
+- Scrive la nuova versione nei 4 punti.
+- In `CHANGELOG.md`, rinomina in `## vX.Y.Z` il titolo `## Unreleased`, se esiste; altrimenti inserisce `## vX.Y.Z` in cima.
+- Non fa commit.
+- Esce con errore se i 4 punti non sono già allineati prima del bump.
+
+Convenzione per il changelog: chi apre una PR scrive le sue voci sotto il titolo `## vX.Y.Z` prodotto dal bump, nello stile attuale (`- NEW:`, `- FIX:`, `- CHANGE:`).
+
+### Check sulla PR (workflow `release-check.yml`, su `pull_request` verso `main-ctmobi`)
+
+Il check fallisce se una di queste condizioni non vale:
+
+1. I 4 punti versione e il primo titolo `## v` del changelog coincidono.
+2. Se il titolo della PR richiede una release:
+   - la versione è esattamente il bump giusto dell'ultimo tag `v*` su `origin`;
+   - non esiste ancora un tag con quella versione;
+   - la sezione del changelog per quella versione non è vuota.
+3. Se il titolo della PR non richiede una release, la versione non cambia rispetto a `main-ctmobi`.
+4. Il titolo della PR rispetta Conventional Commits.
+
+Il check gira di nuovo anche quando cambia il titolo della PR (`edited`).
+
+**Check obbligatorio (deciso dall'utente).** `release-check` diventa un required status check tramite un **ruleset del solo repo** `fattureincloud-mcp`, applicato a `main-ctmobi`. `CTMobiforce` non va toccato: vale per tutta l'organizzazione e bloccherebbe gli altri repo. Il ruleset lo crea a mano un admin del repo, dopo il primo run del check, perché GitHub propone come check solo quelli che hanno già girato. È un passo manuale del piano. Fino ad allora vale anche la difesa del workflow di release: se versione e tag non sono coerenti, fallisce senza creare né tag né Release. Si recupera con una nuova PR che corregge la versione.
+
+Prima release: su `origin` non c'è nessun tag. *Decisione mia:* quando non c'è alcun tag `v*`, la versione su `main-ctmobi` conta come non ancora rilasciata. Per una PR con release, quindi, la versione attesa è quella stessa versione, senza bump, e le voci si aggiungono alla sua sezione del changelog. La PR che costruisce questo sistema entra così nella sezione `v2.1.0`, e la prima Release è `v2.1.0`. Da lì in poi i confronti usano i tag.
+
+### Workflow di release (`release.yml`, su `push` a `main-ctmobi`)
+
+1. Legge la versione da `pyproject.toml`. Se il tag `vX.Y.Z` esiste già, si ferma con successo: il workflow è idempotente e i merge senza release non fanno nulla.
+2. Verifica che i 4 punti e il changelog coincidano, con lo stesso controllo del check sulla PR.
+3. Esegue i test (`pytest`).
+4. Esegue il build (`scripts/build.sh`) e la validazione (`scripts/validate.sh`). In CI, l'assenza di `mcpb`, `jq` o `unzip` deve far fallire la validazione, non solo produrre un avviso.
+5. Crea il tag annotato `vX.Y.Z` sul commit del merge e lo pusha.
+6. Crea la GitHub Release `vX.Y.Z`:
+   - corpo: la sezione del changelog per quella versione;
+   - allegato: il bundle, con nome `fattureincloud-X.Y.Z.mcpb`;
+   - marcata come "latest".
+
+Permessi: `contents: write` e basta. Concorrenza: un solo run di release alla volta (`concurrency` senza cancellazione).
+
+### Packaging `uv` (manifest `0.4`)
+
+- `manifest.json`: `manifest_version: "0.4"`, `server.type: "uv"`, `entry_point: "server.py"`. Va mantenuto il passaggio delle env `FIC_*` da `user_config`.
+- Il bundle contiene `pyproject.toml` e non contiene `lib/`. Va quindi tolta l'esclusione di `pyproject.toml` da `.mcpbignore`.
+- `build.sh` non installa più dipendenze, quindi la logica di `BUILD_PYTHON` sparisce. Restano il controllo di `mcpb` e `mcpb pack`.
+- `validate.sh` oggi importa il `server.py` impacchettato con `lib/`. Deve importarlo dopo un `uv sync`/`uv run` sul contenuto estratto, per verificare le stesse cose.
+- `compatibility.claude_desktop`: va alzato alla prima versione che supporta il manifest `0.4`/`uv`. Non l'ho trovata documentata e va verificata.
+- `requirements.txt` resta per i comandi di test documentati in `CLAUDE.md`. Le versioni pinnate devono coincidere con quelle di `pyproject.toml`, e il check della PR lo verifica.
+
+*Decisione mia:* `uv.lock` va committato e incluso nel bundle. `uv run` lo rispetta, quindi ogni utente installa le stesse versioni testate in CI. Il check della PR esegue `uv lock --check`. `bump.sh` rigenera il lock, perché la versione del progetto vi compare.
+
+**Verifica manuale obbligatoria, come primo passo del piano:**
+1. Costruire il bundle `uv` prima di tutto il resto.
+2. Installarlo su un Mac e su Windows, sopra la versione `0.3` già installata.
+3. Controllare quattro cose:
+   - parte senza Python né uv preinstallati;
+   - `user_config` (token, company id) è conservato;
+   - `get_company_info` risponde;
+   - l'allowlist dell'organizzazione accetta il bundle con "Upload new version".
+
+Il workflow non può fare questa verifica. *Decisione mia:* se fallisce, ci si ferma e si torna a decidere. L'alternativa nota è il bundle `python` buildato su runner macOS. Non si prepara un fallback in anticipo.
+
+### Avviso "nuova versione disponibile"
+
+- *Decisione mia:* l'avvio non aspetta mai GitHub.
+  - In `run()` le `instructions` si costruiscono solo con il risultato in cache, se c'è.
+  - In parallelo, in background, il server legge l'ultima Release da `https://api.github.com/repos/CTMobi/fattureincloud-mcp/releases/latest`, con timeout di 5 s.
+  - Il risultato va in cache per 24 h nella cache dir esistente, come voce globale e non per azienda.
+  - Un errore di rete o di parsing non va in cache e non ferma nulla.
+  - Conseguenza accettata: al primo avvio dopo una Release l'avviso non compare nelle `instructions`, ma compare negli altri due punti qui sotto.
+- Se l'ultima Release è più nuova della versione in esecuzione, l'avviso esce in tre punti:
+  - nelle `instructions` del server MCP, inviate all'initialize, solo se il dato era in cache;
+  - in un campo `aggiornamento` della risposta di `get_company_info`, con versione disponibile e URL della Release, usando il dato più recente;
+  - su stderr.
+- **Opt-out:** con `FIC_UPDATE_CHECK=0` non parte nessuna chiamata. *Decisione mia:* il controllo è attivo di default, perché senza di esso gli esterni non hanno modo di saperlo. Va esposto anche come `user_config` opzionale nel manifest.
+- La richiesta non contiene token, company id né altri dati. Contiene solo lo User-Agent generico `fattureincloud-mcp/X.Y.Z`.
+- La versione in esecuzione si legge da una sola fonte. *Decisione del builder:* `importlib.metadata` oppure una costante aggiornata da `bump.sh`, purché il check della PR la tenga allineata.
+- `docs/PRIVACY.md` (sezione Third parties) va aggiornato: chiamata a GitHub, cosa contiene, come disattivarla.
+
+### Documentazione
+
+- `CLAUDE.md`: la sezione "When releasing" diventa "ogni PR con release esegue `scripts/bump.sh <livello>`". Va aggiunta la tabella dei tipi qui sopra e va tolta la regola su `BUILD_PYTHON`.
+- `README`: l'installazione punta a `https://github.com/CTMobi/fattureincloud-mcp/releases/latest`. Va spiegato come accorgersi di un aggiornamento e che si aggiorna installando il nuovo `.mcpb` sopra quello vecchio.
+- Il passo manuale per l'admin dell'allowlist va in `CLAUDE.md` o nel README: "dopo ogni Release, Upload new version con il `.mcpb` allegato".
+
+## Lasciato al builder
+
+- La lingua e la struttura degli script: bash con `jq`/`sed`, oppure Python stdlib.
+- Come estrarre la sezione del changelog.
+- Le action GitHub da usare. Preferire `gh` CLI, già presente sui runner, ad action di terzi.
+- I nomi dei job e dei file, con un vincolo: nessuno deve nominare l'upstream.
+- I test per `bump.sh` e per il confronto di versione dell'avviso: almeno un test ciascuno, nella suite `pytest` esistente o come self-check.

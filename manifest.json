@@ -1,5 +1,5 @@
 {
-  "manifest_version": "0.3",
+  "manifest_version": "0.4",
   "name": "fattureincloud",
   "display_name": "FattureInCloud",
   "version": "2.1.0",
@@ -31,13 +31,18 @@
   ],
 
   "server": {
-    "type": "python",
+    "type": "uv",
     "entry_point": "server.py",
     "mcp_config": {
-      "command": "python3",
-      "args": ["${__dirname}/server.py"],
+      "command": "uv",
+      "args": [
+        "run",
+        "--frozen",
+        "--directory",
+        "${__dirname}",
+        "server.py"
+      ],
       "env": {
-        "PYTHONPATH": "${__dirname}/lib",
         "FIC_ACCESS_TOKEN": "${user_config.api_token}",
         "FIC_COMPANY_ID": "${user_config.company_id}",
         "FIC_SENDER_EMAIL": "${user_config.sender_email}"

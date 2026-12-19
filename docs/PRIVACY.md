@@ -63,7 +63,7 @@ Because CTMobi does not operate any data processing infrastructure as part of th
 
 ## 10. Security
 
-- The Software is open-source and auditable: https://github.com/CTMobi/fattureincloud-mcp
+- The Software is open-source and auditable: <https://github.com/CTMobi/fattureincloud-mcp>
 - Vulnerability disclosure: see [SECURITY.md](../SECURITY.md) in the repository.
 
 ## 11. Changes
@@ -72,5 +72,5 @@ This Privacy Policy may be updated as the Software evolves. The effective date a
 
 ## 12. Contact
 
-- Email: security@ctmobi.it
+- Email: <security@ctmobi.it>
 - Postal: CTMobi s.r.l., Via Giovan Filippo Ingrassia 22, 95123 Catania, Italy

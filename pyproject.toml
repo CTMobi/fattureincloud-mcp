@@ -50,6 +50,7 @@ Author = "https://www.ctmobi.it"
 
 [project.scripts]
 fattureincloud-mcp = "server:main"
+ctmobi-fattureincloud-mcp = "server:main"
 
 [tool.setuptools]
 py-modules = ["server", "cache"]

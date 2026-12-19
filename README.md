@@ -176,7 +176,7 @@ The label must already exist; centers are managed from FattureInCloud's web UI (
 - API calls go **directly** from your machine to FattureInCloud's servers (`api-v2.fattureincloud.it`). No data is routed through CTMobi or any third-party server.
 - The local cache is plaintext JSON in your home directory. You control it.
 - Credentials live only in your `.env` (gitignored), shell, or MCP client `user_config`. They are never logged or transmitted to anyone other than FattureInCloud.
-- Full Privacy Policy: [`docs/PRIVACY.md`](docs/PRIVACY.md).
+- Full Privacy Policy: [`docs/PRIVACY.md`](https://github.com/CTMobi/fattureincloud-mcp/blob/main-ctmobi/docs/PRIVACY.md).
 
 ## Known issues
 
@@ -184,7 +184,7 @@ The label must already exist; centers are managed from FattureInCloud's web UI (
 
 ## Contributing
 
-Issues and pull requests welcome at https://github.com/CTMobi/fattureincloud-mcp.
+Issues and pull requests welcome at <https://github.com/CTMobi/fattureincloud-mcp>.
 
 For any code change:
 
@@ -214,4 +214,4 @@ This project is a fork of [aringad/fattureincloud-mcp](https://github.com/aringa
 
 - Maintainer: **[CTMobi s.r.l.](https://www.ctmobi.it)** — Catania, Italy
 - Issues: https://github.com/CTMobi/fattureincloud-mcp/issues
-- Email: security@ctmobi.it
+- Email: <security@ctmobi.it>

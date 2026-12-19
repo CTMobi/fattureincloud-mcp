@@ -1,12 +1,12 @@
-"""The fork presents itself as CTMobi and keeps Mediaform's MIT notice.
+"""The fork presents itself as CTMobi and keeps Mediaform's MIT notice."""
 
-These tests also catch a merge from upstream that brings Mediaform
-branding back into the files CTMobi maintains.
-"""
+# These tests also catch a merge from upstream that brings Mediaform
+# branding back into the files CTMobi maintains.
 
 import json
 import re
-import subprocess
+import shutil
+import subprocess  # nosec B404 - runs git with fixed arguments
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -81,20 +81,22 @@ def _readme_section(title: str) -> str:
 
 
 def _offending_lines() -> list[str]:
-    files = subprocess.run(
-        ["git", "ls-files"], cwd=ROOT, capture_output=True, text=True, check=True
-    ).stdout.split()
-    credits = _readme_section("Credits")
+    git = shutil.which("git")
+    assert git, "git is needed to list the tracked files"
+    files = subprocess.run(  # nosec B603 - fixed arguments, no user input
+        [git, "ls-files", "-z"], cwd=ROOT, capture_output=True, text=True, check=True
+    ).stdout.split("\0")
+    credits_section = _readme_section("Credits")
     out = []
     for path in files:
-        if path in ALLOWED_FILES or path.startswith(ALLOWED_PREFIXES):
+        if not path or path in ALLOWED_FILES or path.startswith(ALLOWED_PREFIXES):
             continue
         try:
             text = (ROOT / path).read_text()
         except (UnicodeDecodeError, FileNotFoundError):
             continue
         if path == "README.md":
-            text = text.replace(credits, "")
+            text = text.replace(credits_section, "")
         for n, line in enumerate(text.splitlines(), 1):
             if path == "server.py" and SERVER_CREDIT in line:
                 continue
@@ -132,3 +134,15 @@ def test_privacy_names_ctmobi():
 
 def test_no_upstream_branding_outside_allowed_places():
     assert _offending_lines() == []
+
+
+def test_package_name_is_also_a_command():
+    # uvx and registry clients run the command named like the package.
+    text = (ROOT / "pyproject.toml").read_text()
+    assert re.search(r'^ctmobi-fattureincloud-mcp = "server:main"$', text, re.M)
+
+
+def test_readme_privacy_link_is_absolute():
+    # The README is PyPI's long_description, where relative links break.
+    url = json.loads((ROOT / "manifest.json").read_text())["privacy_policies"][0]
+    assert f"- Full Privacy Policy: [`docs/PRIVACY.md`]({url})." in (ROOT / "README.md").read_text()

@@ -1119,7 +1119,13 @@ async def list_tools():
                     "amount_vat": {"type": "number", "description": "Importo IVA"},
                     "category": {"type": "string", "description": "Categoria spesa (opzionale)"},
                     "description": {"type": "string", "description": "Descrizione/oggetto (opzionale)"},
-                    "cost_center": {"type": "string", "description": "Centro di costo (opzionale, deve esistere — vedi list_cost_centers)"}
+                    "cost_center": {"type": "string", "description": "Centro di costo (opzionale, deve esistere — vedi list_cost_centers)"},
+                    "due_date": {"type": "string", "description": "Scadenza della rata unica YYYY-MM-DD (default: data documento). La rata vale netto + IVA"},
+                    "paid_date": {"type": "string", "description": "Data di pagamento YYYY-MM-DD (opzionale): se presente la rata nasce già pagata, così una spesa pagata con carta si registra in una sola chiamata"},
+                    "payment_account": {
+                        "type": ["string", "integer"],
+                        "description": "Conto del pagamento: id numerico o nome (vedi list_payment_accounts). Richiede paid_date"
+                    }
                 },
                 "required": ["supplier_name", "amount_net"]
             },
@@ -2430,6 +2436,34 @@ async def call_tool(name: str, arguments: dict) -> list[TextContent]:
             if date_error:
                 return _error(date_error)
             date_str = document_date.strftime("%Y-%m-%d")
+            due_date, date_error = _iso_date(arguments.get("due_date"), "due_date", date_str)
+            if date_error:
+                return _error(date_error)
+
+            # FIC refuses a document whose installments do not add up to its
+            # total, and an absent payments_list adds up to zero (issue #9)
+            payment = {
+                "amount": round(amount_net + amount_vat, 2),
+                "due_date": due_date.strftime("%Y-%m-%d"),
+                "status": "not_paid",
+            }
+            account = None
+            if arguments.get("paid_date") is not None:
+                paid_date, date_error = _iso_date(arguments["paid_date"], "paid_date")
+                if date_error:
+                    return _error(date_error)
+                payment["status"] = "paid"
+                payment["paid_date"] = paid_date.strftime("%Y-%m-%d")
+                if arguments.get("payment_account") is not None:
+                    account, account_error = resolve_payment_account(arguments["payment_account"])
+                    if account_error:
+                        return _error(account_error)
+                    payment["payment_account"] = {"id": account["id"]}
+                    if account.get("type"):
+                        payment["payment_account"]["type"] = account["type"]
+            elif arguments.get("payment_account") is not None:
+                return _error("payment_account richiede paid_date: senza data di pagamento "
+                              "la rata resta da pagare e non ha un conto.")
 
             entity = {"name": arguments["supplier_name"]}
             if arguments.get("supplier_vat_number"):
@@ -2443,6 +2477,7 @@ async def call_tool(name: str, arguments: dict) -> list[TextContent]:
                 "amount_vat": amount_vat,
                 # no amount_gross: it is read-only, so the SDK drops it from the
                 # request body and FIC computes it from the two amounts above
+                "payments_list": [payment],
             }
             if arguments.get("category"):
                 body_data["category"] = arguments["category"]
@@ -2467,6 +2502,45 @@ async def call_tool(name: str, arguments: dict) -> list[TextContent]:
             }
             if cost_center:
                 result["cost_center"] = cost_center
+            # read back, not echoed: the response states what FIC stored
+            stored = d.get("payments_list") or []
+            if stored:
+                entry = _payment_entry(stored[0])
+                row = {k: entry[k] for k in ("amount", "due_date", "status", "paid_date")
+                       if entry.get(k) is not None}
+                if entry.get("payment_account"):
+                    account_id = entry["payment_account"]["id"]
+                    row["payment_account"] = {"id": account_id}
+                    # _payment_entry keeps id and type only: the name is read
+                    # off the stored installment, the cached one is a fallback
+                    stored_raw = stored[0].get("payment_account")
+                    if hasattr(stored_raw, "to_dict"):
+                        stored_raw = stored_raw.to_dict()
+                    stored_name = (stored_raw or {}).get("name")
+                    if stored_name:
+                        row["payment_account"]["name"] = stored_name
+                    elif account and account["id"] == account_id:
+                        row["payment_account"]["name"] = account["name"]
+                result["payment"] = row
+                # success says the document exists; whether it carries the
+                # payment asked for is only known by comparing the two
+                sent_account = (payment.get("payment_account") or {}).get("id")
+                stored_account = (entry.get("payment_account") or {}).get("id")
+                diff = [k for k in ("due_date", "status", "paid_date")
+                        if entry.get(k) != payment.get(k)]
+                if (not isinstance(entry.get("amount"), (int, float))
+                        or abs(entry["amount"] - payment["amount"]) >= 0.005):
+                    diff.insert(0, "amount")
+                # an account FIC fills in when none was given is not a mismatch
+                if sent_account is not None and stored_account != sent_account:
+                    diff.append("payment_account")
+                if diff:
+                    result["warning"] = (f"La rata salvata differisce da quella inviata "
+                                         f"({', '.join(diff)}): verificala dal pannello "
+                                         f"FattureInCloud.")
+            else:
+                result["warning"] = ("Il documento creato non riporta scadenze: verifica il "
+                                     "pagamento dal pannello FattureInCloud.")
             return [TextContent(type="text", text=json.dumps(result, indent=2, ensure_ascii=False))]
 
         else:

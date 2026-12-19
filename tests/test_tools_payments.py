@@ -4060,3 +4060,200 @@ def test_set_payment_names_no_account_it_could_not_read(server_module):
     assert payload["success"] is True
     assert payload["payments"][0]["payment_account"] == {"id": 110}
     assert "conti" in payload["warning"]
+
+
+# --- create_received_document: payment schedule (issue #9) -----------------
+# FattureInCloud refuses a received document whose payments do not add up to
+# its total ("Il totale dei pagamenti non corrisponde al totale da pagare."),
+# and an absent payments_list adds up to zero.
+
+def _created_received(payments, amount_net=13.12, amount_vat=0.0):
+    return _doc_response({
+        "id": 77, "type": "expense", "date": "2025-12-14",
+        "entity": {"name": "JBMC Software Inc."},
+        "amount_net": amount_net, "amount_vat": amount_vat,
+        "payments_list": payments,
+    })
+
+
+def _create_received(server, created, **arguments):
+    args = {"supplier_name": "JBMC Software Inc.", "amount_net": 13.12,
+            "amount_vat": 0, "date": "2025-12-14"}
+    args.update(arguments)
+    with patch.object(server.received_api, "create_received_document",
+                      return_value=created) as create:
+        result = _run(server.call_tool("create_received_document", args))
+    return json.loads(result[0].text), create
+
+
+def _sent_schedule(create_mock):
+    return create_mock.call_args.kwargs["create_received_document_request"]["data"]["payments_list"]
+
+
+def test_create_received_document_sends_an_unpaid_installment(server_module):
+    payload, create = _create_received(
+        server_module, _created_received([_rate(13.12, "2025-12-14")]))
+
+    assert _sent_schedule(create) == [
+        {"amount": 13.12, "due_date": "2025-12-14", "status": "not_paid"}
+    ]
+    assert payload["success"] is True
+    assert payload["payment"] == {"amount": 13.12, "due_date": "2025-12-14",
+                                  "status": "not_paid"}
+
+
+def test_create_received_document_installment_includes_vat(server_module):
+    _, create = _create_received(
+        server_module, _created_received([_rate(610.0, "2025-12-14")], 500.0, 110.0),
+        amount_net=500.0, amount_vat=110.0)
+
+    assert _sent_schedule(create)[0]["amount"] == 610.0
+
+
+def test_create_received_document_rounds_the_installment(server_module):
+    _, create = _create_received(
+        server_module, _created_received([_rate(0.3, "2025-12-14")], 0.1, 0.2),
+        amount_net=0.1, amount_vat=0.2)
+
+    assert _sent_schedule(create)[0]["amount"] == 0.3
+
+
+def test_create_received_document_uses_the_given_due_date(server_module):
+    _, create = _create_received(
+        server_module, _created_received([_rate(13.12, "2026-01-13")]),
+        due_date="2026-01-13")
+
+    assert _sent_schedule(create)[0]["due_date"] == "2026-01-13"
+
+
+def test_create_received_document_registers_a_card_payment(server_module):
+    stored = _rate(13.12, "2025-12-14", "paid", paid_date="2025-12-14",
+                   payment_account={"id": 111, "type": "standard"})
+    payload, create = _create_received(
+        server_module, _created_received([stored]),
+        paid_date="2025-12-14", payment_account="Cassa contanti")
+
+    assert _sent_schedule(create) == [{
+        "amount": 13.12, "due_date": "2025-12-14", "status": "paid",
+        "paid_date": "2025-12-14",
+        "payment_account": {"id": 111, "type": "standard"},
+    }]
+    assert payload["payment"] == {
+        "amount": 13.12, "due_date": "2025-12-14", "status": "paid",
+        "paid_date": "2025-12-14",
+        "payment_account": {"id": 111, "name": "Cassa contanti"},
+    }
+
+
+def test_create_received_document_resolves_the_account_by_id(server_module):
+    _, create = _create_received(
+        server_module, _created_received([]),
+        paid_date="2025-12-14", payment_account=110)
+
+    assert _sent_schedule(create)[0]["payment_account"] == {"id": 110, "type": "standard"}
+
+
+def test_create_received_document_refuses_an_unknown_account_before_writing(server_module):
+    payload, create = _create_received(
+        server_module, _created_received([]),
+        paid_date="2025-12-14", payment_account="Amex")
+
+    assert payload["success"] is False
+    assert "Amex" in payload["error"]
+    assert create.call_count == 0
+
+
+def test_create_received_document_refuses_an_account_without_paid_date(server_module):
+    payload, create = _create_received(
+        server_module, _created_received([]), payment_account=110)
+
+    assert payload["success"] is False
+    assert "paid_date" in payload["error"]
+    assert create.call_count == 0
+
+
+def test_create_received_document_refuses_a_malformed_paid_date(server_module):
+    payload, create = _create_received(
+        server_module, _created_received([]), paid_date="14/12/2025")
+
+    assert payload["success"] is False
+    assert create.call_count == 0
+
+
+def test_create_received_document_reports_the_stored_installment(server_module):
+    """The response reads the schedule back: what FIC stored, not what was sent."""
+    payload, _ = _create_received(
+        server_module, _created_received([_rate(13.0, "2025-12-31")]))
+
+    assert payload["payment"]["amount"] == 13.0
+    assert payload["payment"]["due_date"] == "2025-12-31"
+    assert "amount" in payload["warning"] and "due_date" in payload["warning"]
+
+
+def test_create_received_document_warns_when_no_schedule_comes_back(server_module):
+    payload, _ = _create_received(server_module, _created_received([]))
+
+    assert payload["success"] is True
+    assert "payment" not in payload
+    assert "scadenz" in payload["warning"]
+
+
+def test_create_received_document_refuses_a_malformed_due_date(server_module):
+    payload, create = _create_received(
+        server_module, _created_received([]), due_date="13/01/2026")
+
+    assert payload["success"] is False
+    assert "due_date" in payload["error"]
+    assert create.call_count == 0
+
+
+def test_create_received_document_warns_when_the_stored_installment_differs(server_module):
+    """A payment sent as paid on an account and stored as not paid, without
+    the account, is not the payment the caller asked to register."""
+    payload, _ = _create_received(
+        server_module, _created_received([_rate(13.12, "2025-12-14")]),
+        paid_date="2025-12-14", payment_account=111)
+
+    assert payload["success"] is True
+    assert payload["payment"]["status"] == "not_paid"
+    assert "status" in payload["warning"]
+    assert "payment_account" in payload["warning"]
+
+
+def test_create_received_document_does_not_warn_when_the_installment_matches(server_module):
+    stored = _rate(13.12, "2025-12-14", "paid", paid_date="2025-12-14",
+                   payment_account={"id": 111, "type": "standard"})
+    payload, _ = _create_received(
+        server_module, _created_received([stored]),
+        paid_date="2025-12-14", payment_account=111)
+
+    assert "warning" not in payload
+
+
+def test_create_received_document_accepts_an_account_fic_assigned(server_module):
+    """Paid with no account given: an account FIC fills in is not a mismatch,
+    and its name comes from the stored installment."""
+    stored = _rate(13.12, "2025-12-14", "paid", paid_date="2025-12-14",
+                   payment_account={"id": 110, "name": "Banca Intesa", "type": "standard"})
+    payload, _ = _create_received(
+        server_module, _created_received([stored]), paid_date="2025-12-14")
+
+    assert "warning" not in payload
+    assert payload["payment"]["payment_account"] == {"id": 110, "name": "Banca Intesa"}
+
+
+def test_create_received_document_tolerates_float_noise_in_the_amount(server_module):
+    payload, _ = _create_received(
+        server_module, _created_received([_rate(13.120000000000001, "2025-12-14")]))
+
+    assert "warning" not in payload
+
+
+def test_create_received_document_reports_the_stored_account_name(server_module):
+    stored = _rate(13.12, "2025-12-14", "paid", paid_date="2025-12-14",
+                   payment_account={"id": 111, "name": "Cassa sede", "type": "standard"})
+    payload, _ = _create_received(
+        server_module, _created_received([stored]),
+        paid_date="2025-12-14", payment_account=111)
+
+    assert payload["payment"]["payment_account"] == {"id": 111, "name": "Cassa sede"}

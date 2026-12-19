@@ -5,12 +5,14 @@
 **Goal:** a ogni merge su `main-ctmobi` che alza la versione, pubblicare in automatico una GitHub Release con un `.mcpb` multipiattaforma. Il server avvisa quando esiste una versione più nuova.
 
 **Architecture:**
+
 - La logica di versione sta in un solo script Python stdlib, `scripts/release_tools.py`, testato con `pytest`.
 - `scripts/bump.sh` e tre workflow GitHub (`release-check.yml`, `ci.yml`, `release.yml`) lo richiamano.
 - Il bundle passa al tipo server `uv` (manifest `0.4`), con `uv.lock`.
 - L'avviso di aggiornamento è un modulo piatto nuovo, `update_check.py`. È importato da `server.py` e usa `cache.py`.
 
 **Tech Stack:**
+
 - Python ≥3.10, solo stdlib per script e modulo nuovo;
 - `uv` 0.12, `mcpb` 2.1;
 - GitHub Actions e `gh` CLI;
@@ -67,6 +69,7 @@
 È il primo passo obbligatorio dello spec. Gli altri task non partono finché l'utente non conferma la prova manuale.
 
 **Files:**
+
 - Modify: `manifest.json` (`manifest_version`, `server`, `compatibility`)
 - Modify: `.mcpbignore` (togliere `pyproject.toml`, aggiungere `lib/`)
 - Modify: `scripts/build.sh` (togliere `BUILD_PYTHON` e `pip install --target lib`)
@@ -76,6 +79,7 @@
 - Create: `uv.lock` (`uv lock`)
 
 **Interfaces:**
+
 - Produces:
   - `manifest.json` → `server` = `{"type": "uv", "entry_point": "server.py", "mcp_config": {"command": "uv", "args": ["run", "--frozen", "--directory", "${__dirname}", "server.py"], "env": {…le tre FIC_* di oggi…}}}`, `manifest_version: "0.4"`;
   - `VALIDATE_STRICT=1 ./scripts/validate.sh`, usato dai Task 3 e 4.
@@ -100,17 +104,19 @@
 ### Task 1: `scripts/release_tools.py` — logica di versione
 
 **Files:**
+
 - Create: `scripts/release_tools.py`
 - Test: `tests/test_release_tools.py` (importa il modulo aggiungendo `scripts/` a `sys.path`)
 
 **Interfaces:**
+
 - Produces:
   - `parse_version(s: str) -> tuple[int, int, int]`. Alza `ValueError` se `s` non è `X.Y.Z`.
   - `bump_version(v: str, level: Literal["patch","minor","major"]) -> str`
   - `release_level(title: str) -> str | None`. Restituisce `"major"`, `"minor"`, `"patch"` oppure `None` (tipo senza release). Alza `ValueError` se il titolo non è Conventional Commits. Regex: `^(feat|fix|perf|docs|test|ci|chore|refactor|style|build)(\([a-z0-9./_-]+\))?(!)?: \S`.
   - `read_versions(root: Path) -> dict[str, str]`, con chiavi `pyproject`, `manifest`, `server_json`, `server_json_package`, `update_check`, `changelog`.
   - `write_version(root: Path, version: str) -> None`. Scrive i 5 punti nei file. In `CHANGELOG.md` rinomina `## Unreleased` in `## vX.Y.Z`; se `## vX.Y.Z` manca, lo inserisce sotto `# Changelog`.
-  - `changelog_section(text: str, version: str) -> str`. È il corpo tra `## vX.Y.Z` (titolo esatto) e il `## ` successivo, senza spazi ai bordi. Alza `ValueError` se manca o è vuoto.
+  - `changelog_section(text: str, version: str) -> str`. È il corpo tra `## vX.Y.Z` (titolo esatto) e il titolo `##` successivo, senza spazi ai bordi. Alza `ValueError` se manca o è vuoto.
   - `check_pr(root: Path, title: str, base_version: str, tags: set[str]) -> list[str]`. Restituisce i messaggi di errore; una lista vuota vuol dire che il check passa. Include anche gli errori di `check_deps`.
   - `check_deps(root: Path) -> list[str]`. Confronta come insiemi `project.dependencies` di `pyproject.toml` e le righe di `requirements.txt`.
   - CLI `python3 scripts/release_tools.py <cmd>`:
@@ -177,10 +183,12 @@ La fixture `repo` copia in `tmp_path` `pyproject.toml`, `manifest.json`, `server
 ### Task 2: `scripts/bump.sh`
 
 **Files:**
+
 - Create: `scripts/bump.sh` (eseguibile)
 - Test: `tests/test_release_tools.py::test_bump_cli` (esegue la CLI `bump` in un repo git temporaneo)
 
 **Interfaces:**
+
 - Consumes: CLI `release_tools.py bump <level> --base-ref REF` (Task 1).
 - Produces: `./scripts/bump.sh patch|minor|major`. Fa `git fetch origin main-ctmobi`, poi `python3 scripts/release_tools.py bump "$1" --base-ref origin/main-ctmobi`, poi `uv lock`. Esce con un errore se i punti non erano allineati prima del bump.
 
@@ -197,6 +205,7 @@ La fixture `repo` copia in `tmp_path` `pyproject.toml`, `manifest.json`, `server
 ### Task 3: workflow `release-check.yml` e `ci.yml`
 
 **Files:**
+
 - Create: `.github/workflows/release-check.yml`, job `version`:
   - `on: pull_request: {types: [opened, synchronize, reopened, edited], branches: [main-ctmobi]}`;
   - `env: PR_TITLE: ${{ github.event.pull_request.title }}, BASE_REF: ${{ github.base_ref }}`;
@@ -206,6 +215,7 @@ La fixture `repo` copia in `tmp_path` `pyproject.toml`, `manifest.json`, `server
   - passi: `pipx install uv`, `npm install -g @anthropic-ai/mcpb`, `uv lock --check`, la suite pytest di `CLAUDE.md`, `./scripts/build.sh`, `VALIDATE_STRICT=1 ./scripts/validate.sh`.
 
 **Interfaces:**
+
 - Consumes: CLI `check-pr` (Task 1), `VALIDATE_STRICT` (Task 0).
 - Produces: i check `version` e `ci`, che il ruleset renderà obbligatori.
 
@@ -218,13 +228,16 @@ La verifica reale avviene sulla PR (Task 7).
 ### Task 4: workflow `release.yml`
 
 **Files:**
+
 - Create: `.github/workflows/release.yml`, `on: push: branches: [main-ctmobi]`, `permissions: contents: write`, **senza** `concurrency` a livello di workflow.
 
 **Interfaces:**
+
 - Consumes: CLI `needs-release`, `current` e `notes` (Task 1); `build.sh` e `validate.sh` (Task 0).
 - Produces: tag `vX.Y.Z`, Release con asset `fattureincloud-X.Y.Z.mcpb`, "latest" sulla versione più alta.
 
 **Job `publish`** (output `version`):
+
 1. `VERSION=$(python3 scripts/release_tools.py needs-release --before "$BEFORE")`, con `BEFORE` passato tramite `env:`. Se `VERSION` è vuota, il job finisce con successo e `version` resta vuoto.
 2. `release_tools.py current` deve restituire `$VERSION`.
 3. Stato:
@@ -238,6 +251,7 @@ La verifica reale avviene sulla PR (Task 7).
    - altrimenti: `gh release upload "v$VERSION" "fattureincloud-$VERSION.mcpb" --clobber` e poi `gh release edit "v$VERSION" --draft=false --latest=false`.
 
 **Job `latest`**:
+
 - `needs: publish`, `if: needs.publish.outputs.version != ''`;
 - `concurrency: {group: release-latest, cancel-in-progress: false}`;
 - dentro il job: `MAX=$(gh release list --exclude-drafts --json tagName --jq '.[].tagName' | sort -V | tail -1)`, poi `gh release edit "$MAX" --latest`.
@@ -250,6 +264,7 @@ La verifica reale avviene sulla PR (Task 7).
 ### Task 5: `update_check.py` — avviso "nuova versione disponibile"
 
 **Files:**
+
 - Create: `update_check.py`
 - Modify: `pyproject.toml` → `py-modules = ["server", "cache", "update_check"]`
 - Modify: `server.py`:
@@ -258,6 +273,7 @@ La verifica reale avviene sulla PR (Task 7).
 - Test: `tests/test_update_check.py`, che reimporta `cache` e `update_check` con `FIC_CACHE_DIR=tmp_path` come la fixture `server_module`, e mocka `urllib.request.urlopen`. Aggiungere un test in `tests/test_tools_payments.py` o in un nuovo `tests/test_company_info.py` per il campo `aggiornamento`.
 
 **Interfaces:**
+
 - Produces:
   - `__version__: str`;
   - `parse_tag(tag: object) -> tuple[int, int, int] | None`;
@@ -307,6 +323,7 @@ def test_company_info_carries_notice(server_module):   # update_check._latest = 
 ### Task 6: documentazione, privacy, manifest e bump a 2.2.0
 
 **Files:**
+
 - Modify: `manifest.json`:
   - `user_config.update_check`: `{"type": "boolean", "title": "Avviso nuove versioni", "default": true, "required": false}`;
   - `mcp_config.env.FIC_UPDATE_CHECK = "${user_config.update_check}"`;

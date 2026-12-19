@@ -4187,6 +4187,7 @@ def test_create_received_document_reports_the_stored_installment(server_module):
 
     assert payload["payment"]["amount"] == 13.0
     assert payload["payment"]["due_date"] == "2025-12-31"
+    assert "amount" in payload["warning"] and "due_date" in payload["warning"]
 
 
 def test_create_received_document_warns_when_no_schedule_comes_back(server_module):
@@ -4195,3 +4196,35 @@ def test_create_received_document_warns_when_no_schedule_comes_back(server_modul
     assert payload["success"] is True
     assert "payment" not in payload
     assert "scadenz" in payload["warning"]
+
+
+def test_create_received_document_refuses_a_malformed_due_date(server_module):
+    payload, create = _create_received(
+        server_module, _created_received([]), due_date="13/01/2026")
+
+    assert payload["success"] is False
+    assert "due_date" in payload["error"]
+    assert create.call_count == 0
+
+
+def test_create_received_document_warns_when_the_stored_installment_differs(server_module):
+    """A payment sent as paid on an account and stored as not paid, without
+    the account, is not the payment the caller asked to register."""
+    payload, _ = _create_received(
+        server_module, _created_received([_rate(13.12, "2025-12-14")]),
+        paid_date="2025-12-14", payment_account=111)
+
+    assert payload["success"] is True
+    assert payload["payment"]["status"] == "not_paid"
+    assert "status" in payload["warning"]
+    assert "payment_account" in payload["warning"]
+
+
+def test_create_received_document_does_not_warn_when_the_installment_matches(server_module):
+    stored = _rate(13.12, "2025-12-14", "paid", paid_date="2025-12-14",
+                   payment_account={"id": 111, "type": "standard"})
+    payload, _ = _create_received(
+        server_module, _created_received([stored]),
+        paid_date="2025-12-14", payment_account=111)
+
+    assert "warning" not in payload

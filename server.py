@@ -2514,6 +2514,18 @@ async def call_tool(name: str, arguments: dict) -> list[TextContent]:
                     if account and account["id"] == account_id:
                         row["payment_account"]["name"] = account["name"]
                 result["payment"] = row
+                # success says the document exists; whether it carries the
+                # payment asked for is only known by comparing the two
+                sent_account = (payment.get("payment_account") or {}).get("id")
+                stored_account = (entry.get("payment_account") or {}).get("id")
+                diff = [k for k in ("amount", "due_date", "status", "paid_date")
+                        if entry.get(k) != payment.get(k)]
+                if stored_account != sent_account:
+                    diff.append("payment_account")
+                if diff:
+                    result["warning"] = (f"La rata salvata differisce da quella inviata "
+                                         f"({', '.join(diff)}): verificala dal pannello "
+                                         f"FattureInCloud.")
             else:
                 result["warning"] = ("Il documento creato non riporta scadenze: verifica il "
                                      "pagamento dal pannello FattureInCloud.")

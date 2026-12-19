@@ -164,3 +164,14 @@ def test_startup_instructions_use_only_the_cache(server_module):
         opts = server_module.initialization_options()
     urlopen.assert_not_called()  # the network fetch runs in the background, never here
     assert "99.0.0" in opts.instructions
+
+
+def test_fresh_cache_skips_the_network(uc):
+    import cache
+    cache.put("latest_release", "_global", "v9.2.0")
+    with patch("urllib.request.urlopen") as urlopen:
+        uc.start_background_refresh()
+        if uc._thread:
+            uc._thread.join(timeout=5)
+    urlopen.assert_not_called()
+    assert uc.current_latest() == "v9.2.0"

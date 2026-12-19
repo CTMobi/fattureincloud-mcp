@@ -15,11 +15,11 @@ uv run --no-project --with-requirements requirements.txt --with pytest pytest -q
 
 - Tests are mock-only (no real FIC calls) and must stay green before any PR.
 - `./scripts/build.sh` builds `dist/fattureincloud.mcpb`. It needs the `mcpb` CLI from npm.
-- `build.sh` prefers `python3.12`, but the manifest launches plain `python3`, whichever one Claude Desktop resolves. Set `BUILD_PYTHON` to the target runtime's minor version, or bundled native wheels (e.g. `pydantic_core`) fail to import.
+- The bundle uses the MCPB `uv` server type: Claude Desktop installs the dependencies from `pyproject.toml` + `uv.lock` on the user's machine, so one bundle serves every platform. Commit `uv.lock`; CI runs `uv lock --check`.
 - Run `./scripts/validate.sh` after `build.sh` whenever tools or versions change.
   - It checks that the versions agree.
-  - It imports the packed `server.py` and compares `list_tools()` with `manifest.json`. It does not launch the stdio server.
-  - It needs `mcpb`, `jq`, `unzip` and `python3`. A missing one only prints a warning and skips its check, so the run can still end `OK`.
+  - It imports the packed `server.py` through `uv run --frozen` and compares `list_tools()` with `manifest.json`. It does not launch the stdio server.
+  - It needs `mcpb`, `jq`, `unzip` and `uv`. A missing one only prints a warning and skips its check, so the run can still end `OK`; with `VALIDATE_STRICT=1` (as in CI) it fails instead.
 
 ## Git workflow
 
@@ -31,7 +31,7 @@ uv run --no-project --with-requirements requirements.txt --with pytest pytest -q
 
 ## Architecture
 
-- Two flat modules, no package: `server.py` (everything) and `cache.py`. `pyproject.toml` lists them in `py-modules`; the entry point is `server:run`.
+- Three flat modules, no package: `server.py` (everything), `cache.py` and `update_check.py` (new-version notice from GitHub Releases). `pyproject.toml` lists them in `py-modules`; the entry point is `server:run`.
 - Uses the **low-level** `mcp.server.Server`, not FastMCP. `list_tools()` declares every `Tool` with its JSON schema and `_ann(...)` annotations. `call_tool()` is one big `if name == ...` dispatch.
 - `mcp` is pinned `<2`: 2.x removed the `@list_tools()` / `@call_tool()` decorators and the server fails at import. `fattureincloud-python-sdk` is pinned `<3` because the error path reads its exception attributes.
 - Config is read from env **at import time** (`FIC_ACCESS_TOKEN`, `FIC_COMPANY_ID`, `FIC_SENDER_EMAIL`), and the SDK API clients (`issued_api`, `received_api`, `info_api`, ...) are module globals.
@@ -52,7 +52,21 @@ Every tool must be added or changed in all of these, or `validate.sh` / the test
 
 Put caveats the model must know (pagination caps, partial results) in the tool **description**: the model reads that, not the README.
 
-When releasing, bump the version in `pyproject.toml`, `manifest.json`, `server.json` (two places) and the top `## v` heading of `CHANGELOG.md`.
+## Versioning and releases
+
+Every merge to `main-ctmobi` that changes the version publishes a GitHub Release with `fattureincloud-X.Y.Z.mcpb` (`.github/workflows/release.yml`). The PR carries the bump, and its title sets the level:
+
+| PR title | Release |
+| --- | --- |
+| `feat!:`, `fix(scope)!:` (any type with `!`) | major |
+| `feat:` | minor |
+| `fix:`, `perf:` | patch |
+| `docs:`, `test:`, `ci:`, `chore:`, `refactor:`, `style:`, `build:` | none: the version must not change |
+
+- A `BREAKING CHANGE:` footer in the body does not count: use `!` in the title.
+- For a release PR run `./scripts/bump.sh patch|minor|major`. It computes the version from the tip of `main-ctmobi`, writes every version point (`pyproject.toml`, `manifest.json`, `server.json` twice, `update_check.__version__`, the top `## vX.Y.Z` of `CHANGELOG.md`) and refreshes `uv.lock`. Then fill that changelog section: it becomes the Release notes.
+- The required checks `version` (`release-check.yml`) and `ci` (`ci.yml`) enforce this; `python3 scripts/release_tools.py check-pr --title "..." --base-ref origin/main-ctmobi` runs the same check locally.
+- After each Release, upload its `.mcpb` to the organization allowlist in Claude ("Upload new version"): an installed bundle never updates itself.
 
 ## Testing pattern
 

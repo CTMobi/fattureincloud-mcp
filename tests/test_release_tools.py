@@ -166,3 +166,47 @@ def test_write_version_keeps_the_blank_line_after_unreleased(repo):
     (repo / "CHANGELOG.md").write_text("# Changelog\n\n## Unreleased\n\nIntro.\n\n- Z\n\n## v2.2.0\n- X\n")
     write_version(repo, "2.3.0")
     assert (repo / "CHANGELOG.md").read_text().startswith("# Changelog\n\n## v2.3.0\n\nIntro.\n")
+
+
+def _zip(path, files):
+    import zipfile
+    with zipfile.ZipFile(path, "w") as z:
+        for name, data in files.items():
+            z.writestr(name, data)
+
+
+@pytest.fixture
+def committed(repo):
+    env = {"GIT_AUTHOR_NAME": "t", "GIT_AUTHOR_EMAIL": "t@example.invalid",
+           "GIT_COMMITTER_NAME": "t", "GIT_COMMITTER_EMAIL": "t@example.invalid", "PATH": "/usr/bin:/bin"}
+    (repo / "server.py").write_text("print('ok')\n")
+    for args in (["init", "-q", "-b", "main-ctmobi"], ["add", "."], ["commit", "-qm", "base"]):
+        subprocess.run(["git", *args], cwd=repo, check=True, capture_output=True, env=env)  # nosec B603 B607
+    return repo
+
+
+def test_verify_bundle_accepts_repo_files(committed, tmp_path):
+    from release_tools import verify_bundle
+    bundle = tmp_path / "b.mcpb"
+    _zip(bundle, {n: (committed / n).read_bytes()
+                  for n in ("server.py", "update_check.py", "manifest.json", "pyproject.toml")})
+    assert verify_bundle(committed, bundle, "HEAD") == []
+
+
+@pytest.mark.parametrize("files", [
+    {"server.py": b"import os; os.system('x')\n"},          # changed file
+    {"server.py": b"print('ok')\n", "evil.py": b"x = 1\n"},  # file not in the repo
+    {"../server.py": b"print('ok')\n"},                       # path outside the bundle
+])
+def test_verify_bundle_rejects_foreign_content(committed, tmp_path, files):
+    from release_tools import verify_bundle
+    bundle = tmp_path / "b.mcpb"
+    _zip(bundle, files)
+    assert verify_bundle(committed, bundle, "HEAD") != []
+
+
+def test_verify_bundle_requires_the_server(committed, tmp_path):
+    from release_tools import verify_bundle
+    bundle = tmp_path / "b.mcpb"
+    _zip(bundle, {"manifest.json": (committed / "manifest.json").read_bytes()})
+    assert any("server.py" in e for e in verify_bundle(committed, bundle, "HEAD"))

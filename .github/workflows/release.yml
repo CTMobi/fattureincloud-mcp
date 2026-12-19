@@ -133,6 +133,7 @@ jobs:
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803  # v6
         with:
+          fetch-depth: 0  # verify-bundle reads files at $GITHUB_SHA
           persist-credentials: false
 
       # Before the download: nothing from the build job may run here.
@@ -152,6 +153,8 @@ jobs:
           if [[ "$files" -ne 1 || ! -f "$bundle" || -L "$bundle" ]]; then
             echo "::error::the artifact must hold only fattureincloud-$VERSION.mcpb"; exit 1
           fi
+          # The build job ran third-party code: ship only repo files, byte for byte.
+          python3 scripts/release_tools.py verify-bundle "$bundle" --ref "$GITHUB_SHA"
           if [[ "$MODE" == "create" ]]; then
             gh release create "v$VERSION" "$bundle" \
               --target "$GITHUB_SHA" --title "v$VERSION" \
@@ -172,8 +175,10 @@ jobs:
     runs-on: ubuntu-latest
     permissions:
       contents: write  # mark latest
-    # Serialized, never cancelled: each run reads the list only once inside the
-    # group, so two runs cannot interleave and set an older release as latest.
+    # Serialized: each run reads the list only once inside the group, so two
+    # runs cannot interleave and set an older release as latest. A running job
+    # is never cancelled; a pending one may be replaced by a newer one, which
+    # then shows as "cancelled" and is harmless (the newer run sees everything).
     concurrency:
       group: release-latest
       cancel-in-progress: false

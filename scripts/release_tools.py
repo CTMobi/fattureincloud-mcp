@@ -10,6 +10,7 @@ at the tip of main-ctmobi. Stdlib only: it runs in CI before any install.
     release_tools.py [--root DIR] check-pr --title TITLE --base-ref REF
     release_tools.py [--root DIR] needs-release --before SHA
     release_tools.py [--root DIR] notes VERSION
+    release_tools.py [--root DIR] verify-bundle BUNDLE --ref SHA
 """
 
 from __future__ import annotations
@@ -20,6 +21,7 @@ import os
 import re
 import subprocess  # nosec B404 - runs git with fixed arguments
 import sys
+import zipfile
 from pathlib import Path
 
 TITLE_RE = re.compile(
@@ -183,6 +185,37 @@ def check_pr(root: Path, title: str, base_version: str, tags: set[str]) -> list[
     return errors
 
 
+REQUIRED_IN_BUNDLE = ("server.py", "cache.py", "update_check.py", "manifest.json", "pyproject.toml", "uv.lock")
+
+
+def verify_bundle(root: Path, bundle: Path, ref: str) -> list[str]:
+    """Every file in the bundle must be byte-identical to the repo at `ref`.
+
+    The bundle is built in a job that runs third-party packages; this check
+    runs where the release is published, so a tampered build cannot ship.
+    """
+    errors = []
+    with zipfile.ZipFile(bundle) as z:
+        names = [i.filename for i in z.infolist() if not i.is_dir()]
+        for name in names:
+            if name.startswith("/") or ".." in Path(name).parts:
+                errors.append(f"unsafe path in the bundle: {name}")
+                continue
+            try:
+                expected = subprocess.run(  # nosec B603 B607 - fixed git subcommand
+                    ["git", "show", f"{ref}:{name}"], cwd=root, capture_output=True, check=True
+                ).stdout
+            except subprocess.CalledProcessError:
+                errors.append(f"{name} is not a file of the repo at {ref}")
+                continue
+            if z.read(name) != expected:
+                errors.append(f"{name} differs from the repo at {ref}")
+    for name in REQUIRED_IN_BUNDLE:
+        if name not in names and (root / name).exists():
+            errors.append(f"{name} is missing from the bundle")
+    return errors
+
+
 def _git(root: Path, *args: str) -> str:
     return subprocess.run(  # nosec B603 B607 - fixed git subcommands
         ["git", *args], cwd=root, capture_output=True, text=True, check=True
@@ -208,6 +241,9 @@ def main(argv: list[str] | None = None) -> int:
     n.add_argument("--before", required=True)
     t = sub.add_parser("notes")
     t.add_argument("version")
+    v = sub.add_parser("verify-bundle")
+    v.add_argument("bundle", type=Path)
+    v.add_argument("--ref", required=True)
     a = p.parse_args(argv)
     root = a.root
 
@@ -244,7 +280,14 @@ def main(argv: list[str] | None = None) -> int:
                 print(now)
         elif a.cmd == "notes":
             print(changelog_section((root / "CHANGELOG.md").read_text(), a.version))
-    except (ValueError, KeyError, subprocess.CalledProcessError) as e:
+        elif a.cmd == "verify-bundle":
+            errors = verify_bundle(root, a.bundle, a.ref)
+            for e in errors:
+                print(e, file=sys.stderr)
+            if errors:
+                return 1
+            print("bundle matches the repo")
+    except (ValueError, KeyError, subprocess.CalledProcessError, zipfile.BadZipFile) as e:
         print(f"error: {e}", file=sys.stderr)
         return 1
     return 0

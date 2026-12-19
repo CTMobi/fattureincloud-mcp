@@ -139,3 +139,24 @@ def test_needs_release_cli(repo):
     out = subprocess.run([*cli, "needs-release", "--before", "HEAD"],  # nosec B603
                          capture_output=True, text=True, check=True).stdout
     assert out.strip() == "2.3.0"
+
+
+def test_bump_cli_is_idempotent_against_the_base(repo):
+    _set_version(repo, "2.2.0", "2.1.0")
+    (repo / "CHANGELOG.md").write_text("# Changelog\n\n## v2.1.0\n- Y\n")
+    env = {"GIT_AUTHOR_NAME": "t", "GIT_AUTHOR_EMAIL": "t@example.invalid",
+           "GIT_COMMITTER_NAME": "t", "GIT_COMMITTER_EMAIL": "t@example.invalid", "PATH": "/usr/bin:/bin"}
+    for args in (["init", "-q", "-b", "main-ctmobi"], ["add", "."], ["commit", "-qm", "base"]):
+        subprocess.run(["git", *args], cwd=repo, check=True, capture_output=True, env=env)  # nosec B603 B607
+    cli = [sys.executable, str(ROOT / "scripts" / "release_tools.py"), "--root", str(repo),
+           "bump", "minor", "--base-ref", "main-ctmobi"]
+    for _ in range(2):  # a second run must not bump again
+        out = subprocess.run(cli, capture_output=True, text=True, check=True)  # nosec B603
+        assert out.stdout.strip() == "2.2.0"
+        assert set(read_versions(repo).values()) == {"2.2.0"}
+
+
+def test_bump_sh_rejects_bad_level():
+    r = subprocess.run([str(ROOT / "scripts" / "bump.sh"), "huge"],  # nosec B603
+                       capture_output=True, text=True)
+    assert r.returncode != 0 and "patch|minor|major" in r.stderr

@@ -10,7 +10,7 @@ at the tip of main-ctmobi. Stdlib only: it runs in CI before any install.
     release_tools.py [--root DIR] check-pr --title TITLE --base-ref REF
     release_tools.py [--root DIR] needs-release --before SHA
     release_tools.py [--root DIR] notes VERSION
-    release_tools.py [--root DIR] verify-bundle BUNDLE --ref SHA
+    release_tools.py [--root DIR] verify-bundle BUNDLE --ref SHA [--out FILE]
 """
 
 from __future__ import annotations
@@ -18,6 +18,7 @@ from __future__ import annotations
 import argparse
 import json
 import os
+import stat
 import re
 import subprocess  # nosec B404 - runs git with fixed arguments
 import sys
@@ -196,24 +197,55 @@ def verify_bundle(root: Path, bundle: Path, ref: str) -> list[str]:
     """
     errors = []
     with zipfile.ZipFile(bundle) as z:
-        names = [i.filename for i in z.infolist() if not i.is_dir()]
-        for name in names:
-            if name.startswith("/") or ".." in Path(name).parts:
+        infos = [i for i in z.infolist() if not i.is_dir()]
+        names = [i.filename for i in infos]
+        dupes = sorted({n for n in names if names.count(n) > 1})
+        if dupes:
+            errors.append(f"duplicate entries in the bundle: {dupes}")
+        for info in infos:
+            name = info.filename
+            ftype = stat.S_IFMT(info.external_attr >> 16)  # 0 when only permissions are set
+            if ftype and ftype != stat.S_IFREG:
+                errors.append(f"{name} is not a regular file in the bundle")
+                continue
+            if name.startswith("/") or "\\" in name or ".." in Path(name).parts:
                 errors.append(f"unsafe path in the bundle: {name}")
                 continue
-            try:
-                expected = subprocess.run(  # nosec B603 B607 - fixed git subcommand
-                    ["git", "show", f"{ref}:{name}"], cwd=root, capture_output=True, check=True
-                ).stdout
-            except subprocess.CalledProcessError:
+            expected = _blob(root, ref, name)
+            if expected is None:
                 errors.append(f"{name} is not a file of the repo at {ref}")
-                continue
-            if z.read(name) != expected:
+            elif z.read(info) != expected:
                 errors.append(f"{name} differs from the repo at {ref}")
     for name in REQUIRED_IN_BUNDLE:
         if name not in names and (root / name).exists():
             errors.append(f"{name} is missing from the bundle")
     return errors
+
+
+def _blob(root: Path, ref: str, name: str) -> bytes | None:
+    try:
+        return subprocess.run(  # nosec B603 B607 - fixed git subcommand
+            ["git", "show", f"{ref}:{name}"], cwd=root, capture_output=True, check=True
+        ).stdout
+    except subprocess.CalledProcessError:
+        return None
+
+
+def rebuild_bundle(root: Path, names: list[str], ref: str, out: Path) -> None:
+    """A clean zip of the repo files at `ref`: what gets published.
+
+    Even a verified archive could hide a second reading (extra local headers,
+    data between entries); publishing a rebuild leaves nothing of it.
+    """
+    with zipfile.ZipFile(out, "w", compression=zipfile.ZIP_DEFLATED) as z:
+        for name in sorted(names):
+            data = _blob(root, ref, name)
+            if data is None:
+                raise ValueError(f"{name} is not a file of the repo at {ref}")
+            info = zipfile.ZipInfo(name, date_time=(1980, 1, 1, 0, 0, 0))
+            info.external_attr = (stat.S_IFREG | 0o644) << 16
+            info.compress_type = zipfile.ZIP_DEFLATED
+            z.writestr(info, data)
 
 
 def _git(root: Path, *args: str) -> str:
@@ -244,6 +276,7 @@ def main(argv: list[str] | None = None) -> int:
     v = sub.add_parser("verify-bundle")
     v.add_argument("bundle", type=Path)
     v.add_argument("--ref", required=True)
+    v.add_argument("--out", type=Path, help="write a clean rebuild of the verified bundle here")
     a = p.parse_args(argv)
     root = a.root
 
@@ -286,6 +319,10 @@ def main(argv: list[str] | None = None) -> int:
                 print(e, file=sys.stderr)
             if errors:
                 return 1
+            if a.out:
+                with zipfile.ZipFile(a.bundle) as z:
+                    names = [i.filename for i in z.infolist() if not i.is_dir()]
+                rebuild_bundle(root, names, a.ref, a.out)
             print("bundle matches the repo")
     except (ValueError, KeyError, subprocess.CalledProcessError, zipfile.BadZipFile) as e:
         print(f"error: {e}", file=sys.stderr)

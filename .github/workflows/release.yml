@@ -153,14 +153,17 @@ jobs:
           if [[ "$files" -ne 1 || ! -f "$bundle" || -L "$bundle" ]]; then
             echo "::error::the artifact must hold only fattureincloud-$VERSION.mcpb"; exit 1
           fi
-          # The build job ran third-party code: ship only repo files, byte for byte.
-          python3 scripts/release_tools.py verify-bundle "$bundle" --ref "$GITHUB_SHA"
+          # The build job ran third-party code: check every file against the repo,
+          # then publish a clean zip rebuilt from the repo, not the artifact.
+          release="$RUNNER_TEMP/release/fattureincloud-$VERSION.mcpb"
+          mkdir -p "$(dirname "$release")"
+          python3 scripts/release_tools.py verify-bundle "$bundle" --ref "$GITHUB_SHA" --out "$release"
           if [[ "$MODE" == "create" ]]; then
-            gh release create "v$VERSION" "$bundle" \
+            gh release create "v$VERSION" "$release" \
               --target "$GITHUB_SHA" --title "v$VERSION" \
               --notes-file "$RUNNER_TEMP/notes.md" --latest=false
           else
-            gh release upload "v$VERSION" "$bundle" --clobber
+            gh release upload "v$VERSION" "$release" --clobber
             # Without --latest=false, publishing a draft would also mark it latest.
             gh release edit "v$VERSION" --draft=false --latest=false
           fi

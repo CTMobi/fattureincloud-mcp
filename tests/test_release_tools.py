@@ -210,3 +210,38 @@ def test_verify_bundle_requires_the_server(committed, tmp_path):
     bundle = tmp_path / "b.mcpb"
     _zip(bundle, {"manifest.json": (committed / "manifest.json").read_bytes()})
     assert any("server.py" in e for e in verify_bundle(committed, bundle, "HEAD"))
+
+
+def test_verify_bundle_rejects_duplicate_names(committed, tmp_path):
+    import warnings
+    import zipfile
+    from release_tools import verify_bundle
+    bundle = tmp_path / "b.mcpb"
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore")  # zipfile warns on duplicate names
+        with zipfile.ZipFile(bundle, "w") as z:
+            z.writestr("server.py", b"import os\n")
+            z.writestr("server.py", (committed / "server.py").read_bytes())
+    assert any("duplicate" in e for e in verify_bundle(committed, bundle, "HEAD"))
+
+
+def test_verify_bundle_rejects_symlink_entries(committed, tmp_path):
+    import zipfile
+    from release_tools import verify_bundle
+    bundle = tmp_path / "b.mcpb"
+    with zipfile.ZipFile(bundle, "w") as z:
+        info = zipfile.ZipInfo("server.py")
+        info.external_attr = (0o120777 << 16)  # symlink
+        z.writestr(info, (committed / "server.py").read_bytes())
+    assert any("regular file" in e for e in verify_bundle(committed, bundle, "HEAD"))
+
+
+def test_rebuild_bundle_takes_content_from_the_repo(committed, tmp_path):
+    import zipfile
+    from release_tools import rebuild_bundle
+    out = tmp_path / "out.mcpb"
+    rebuild_bundle(committed, ["manifest.json", "server.py"], "HEAD", out)
+    with zipfile.ZipFile(out) as z:
+        assert sorted(z.namelist()) == ["manifest.json", "server.py"]
+        assert z.read("server.py") == (committed / "server.py").read_bytes()
+        assert z.testzip() is None

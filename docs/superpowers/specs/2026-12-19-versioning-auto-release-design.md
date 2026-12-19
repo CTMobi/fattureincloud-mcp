@@ -115,9 +115,9 @@ Convenzione per il changelog: chi apre una PR scrive le sue voci sotto il titolo
 
 ### Check sulla PR (workflow `release-check.yml`, su `pull_request` verso `main-ctmobi`)
 
-Due job, entrambi required nel ruleset.
+Due job, entrambi required nel ruleset, in **due file workflow separati**, ognuno con i suoi trigger. Non si usa un unico file con un `if:` sul job `ci`: su un evento `edited` il job verrebbe creato come *skipped* sullo stesso SHA, e GitHub conta un required check *skipped* come superato. Basterebbe cambiare il titolo per rendere verde un `ci` fallito.
 
-**Job `version`**, su `opened`, `synchronize`, `reopened` ed `edited`, così rigira anche quando cambia il titolo. Fallisce se una di queste condizioni non vale:
+**Job `version`** (file `release-check.yml`), su `opened`, `synchronize`, `reopened` ed `edited`, così rigira anche quando cambia il titolo. Fallisce se una di queste condizioni non vale:
 
 1. I 4 punti versione e il primo titolo `## v` del changelog coincidono.
 2. Se il titolo della PR richiede una release:
@@ -127,7 +127,7 @@ Due job, entrambi required nel ruleset.
 3. Se il titolo della PR non richiede una release, la versione non cambia rispetto alla base.
 4. Il titolo della PR rispetta Conventional Commits.
 
-**Job `ci`**, su `opened`, `synchronize` e `reopened`, non su `edited`: cambiare il titolo non cambia il codice. Esegue test (`pytest`), build (`scripts/build.sh`) e validazione (`scripts/validate.sh`). Così il bundle `uv` viene validato prima del merge, e su `main-ctmobi` non può arrivare una versione bumpata che poi non si builda.
+**Job `ci`** (file `ci.yml`), su `opened`, `synchronize` e `reopened`, non su `edited`. Su un `edited` non nasce nessun check run `ci`, e resta valido il risultato precedente: cambiare il titolo non cambia il codice. Esegue test (`pytest`), build (`scripts/build.sh`) e validazione (`scripts/validate.sh`). Così il bundle `uv` viene validato prima del merge, e su `main-ctmobi` non può arrivare una versione bumpata che poi non si builda.
 
 Vincoli di sicurezza del workflow (il repo è pubblico e accetta PR da fork):
 
@@ -151,18 +151,21 @@ Vincoli di sicurezza del workflow (il repo è pubblico e accetta PR da fork):
    Altrimenti il workflow finisce con successo senza fare nulla.
 2. Verifica che i 4 punti e il changelog coincidano, con lo stesso controllo del check sulla PR.
 3. Legge lo stato di `vX.Y.Z`, **draft comprese**: `gh release create` con allegati crea prima una draft, carica i file e solo alla fine la pubblica, e una draft non crea il tag.
-   - Release pubblicata con il bundle allegato: lavoro già finito, successo senza fare nulla.
+   - Release pubblicata con il bundle allegato: pubblicazione già finita. Si salta al passo 6, che rigira comunque: un run precedente poteva fallire proprio lì.
    - Tag, o draft, che punta a un commit diverso dal merge corrente: **errore**. La versione è già stata usata da un'altra modifica.
+   - Eccezione, solo in bootstrap: una draft senza tag che punta a un antenato del merge corrente. Vuol dire che il primo run è fallito e nel frattempo è entrato un altro merge, che contiene anche quella modifica. La draft si cancella e si procede dal passo 4 sul commit corrente, così la prima Release contiene entrambi i merge. Si può cancellare perché una draft non ha tag e nessuno la vede.
    - Altrimenti si procede dal passo 4. Questo vale anche per le riprese: tag sul commit giusto ma senza Release, oppure draft o Release senza bundle.
 4. **Sempre**, anche in una ripresa: test, build e validazione. Il build produce `fattureincloud-X.Y.Z.mcpb` dal commit del merge ed è deterministico, quindi una ripresa su un runner nuovo ricostruisce lo stesso bundle. In CI l'assenza di `mcpb`, `jq` o `unzip` deve far fallire la validazione, non solo produrre un avviso.
 5. Pubblica:
    - nessuna Release né draft: `gh release create vX.Y.Z --target <sha del merge> --latest=false`, con la sezione del changelog come corpo e il bundle come allegato. Crea il tag insieme alla Release;
-   - draft o Release già presente: `gh release upload vX.Y.Z <bundle> --clobber`, poi `gh release edit vX.Y.Z --draft=false`.
-6. Marca come "latest" la Release pubblicata con la versione semver più alta. Se due run si sovrappongono, l'ultimo che arriva qui vede entrambe le Release e sceglie comunque la più alta.
+   - draft o Release già presente: `gh release upload vX.Y.Z <bundle> --clobber`, poi `gh release edit vX.Y.Z --draft=false --latest=false`. Senza `--latest=false`, l'API marca "latest" ogni draft che pubblica (`make_latest` vale `true` di default) e scavalcherebbe il passo 6.
+6. **Job separato `latest`**, serializzato: marca come "latest" la Release pubblicata con la versione semver più alta. Rigira anche quando la pubblicazione era già completa.
+   - Il job ha un gruppo di `concurrency` suo, senza cancellazione, e legge l'elenco delle Release solo dopo essere entrato nel gruppo. Così due run non possono leggere l'elenco, scegliere e scrivere in modo intrecciato: senza serializzazione, un run potrebbe rimettere "latest" su una versione più vecchia appena superata da un altro.
+   - In questo job va bene che un run in attesa venga sostituito da uno più nuovo. L'operazione è idempotente, e quello più nuovo parte dopo e vede tutte le Release pubblicate fino a quel momento.
 
 Permessi: `contents: write` e basta.
 
-**Concorrenza.** Il workflow **non** usa `concurrency`. Con un gruppo di concorrenza GitHub tiene un solo run in attesa: un run nuovo sostituisce quello in coda, che quindi non pubblicherebbe mai la sua versione. Ogni run invece lavora solo sulla propria versione e sul proprio commit, quindi più run in parallelo non si toccano. L'unico punto condiviso, "latest", lo decide il passo 6.
+**Concorrenza.** I passi 1–5 **non** usano `concurrency`. Con un gruppo di concorrenza GitHub tiene un solo run in attesa: un run nuovo sostituisce quello in coda, che quindi non pubblicherebbe mai la sua versione. Ogni run lavora solo sulla propria versione e sul proprio commit, quindi più run in parallelo non si toccano. L'unico punto condiviso, "latest", è il job del passo 6, l'unico serializzato.
 
 ### Packaging `uv` (manifest `0.4`)
 

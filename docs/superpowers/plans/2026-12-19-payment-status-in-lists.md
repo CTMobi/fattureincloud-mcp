@@ -12,11 +12,12 @@
 
 ## Global Constraints
 
-- Nessun tool nuovo; `manifest.json` cambia solo nelle `description` dei due tool di elenco.
+- Nessun tool nuovo; `manifest.json` cambia solo nelle `description` dei due tool di elenco; nel README cambia solo il paragrafo "Listings", non la tabella.
 - Test solo mock; comando: `uv run --no-project --with-requirements requirements.txt --with pytest pytest -q tests/`.
 - Stato normalizzato sempre con `_payment_status` (`paid` / `not_paid` / `reversed`).
 - `reversed` conta come non pagata.
-- Importi di `outstanding` in valore assoluto, `round(..., 2)`.
+- Importi di `outstanding` in valore assoluto, `round(..., 2)`, calcolati sulle rate (per i passivi: lordo meno ritenuta). Le `description` dicono che non va sottratto da `total`.
+- Proforma: i tre campi sono `null` (una proforma non è un credito).
 - Nessun fallback sul "primo conto disponibile".
 - Voci CHANGELOG sotto `## v2.1.0` (non ancora taggata): `- CHANGE:` per i campi, `- FIX:` per il refetch.
 - Nessun nuovo file nomina il progetto upstream (`tests/test_branding.py`).
@@ -39,6 +40,7 @@ Test per 1, 2, 3, 5 in Task 1; per 4 in Task 2.
 
 - Modify: `server.py` — nuovo helper vicino a `_payment_status` (~riga 197); handler `list_invoices` (~1163) e `list_received_documents` (riga dei `docs.append`); `description` dei due `Tool` (~733, ~999)
 - Modify: `manifest.json` — `description` di `list_invoices` e `list_received_documents` (aggiungere "with payment status per document")
+- Modify: `README.md` — paragrafo "Listings" (~riga 127): citare `payment_status`, `due_date`, `outstanding` e che `outstanding` è sulle rate, non da sottrarre a `total`
 - Modify: `CHANGELOG.md`
 - Test: `tests/test_tools_payments.py`
 
@@ -71,6 +73,12 @@ def test_payment_summary_without_installments(server_module):
     assert server_module._payment_summary(_received_doc(None)) == nulls
     assert server_module._payment_summary(_received_doc([])) == nulls
 
+def test_payment_summary_proforma_is_null(server_module):
+    doc = _issued_doc([_rate(1220.0, "2026-02-09")])
+    doc["type"] = "proforma"
+    assert server_module._payment_summary(doc) == \
+        {"payment_status": None, "due_date": None, "outstanding": None}
+
 def test_payment_summary_tolerates_missing_status_and_amount(server_module):
     out = server_module._payment_summary(_issued_doc([{"amount": None, "due_date": "2026-02-09"}]))
     assert out == {"payment_status": "not_paid", "due_date": "2026-02-09", "outstanding": 0.0}
@@ -89,7 +97,7 @@ Expected: FAIL, `AttributeError: ... '_payment_summary'`
 
 - [ ] **Step 3: Implementa `_payment_summary(doc: dict) -> dict` in `server.py`**
 
-Lista vuota/assente → tutti `None`. Altrimenti: "aperta" = `_payment_status(p) != "paid"`; `payment_status` `paid` se nessuna aperta, `not_paid` se tutte aperte, sennò `partially_paid`; `due_date` = min di `str(p["due_date"])[:10]` tra le aperte che ne hanno una, `None` se nessuna; `outstanding` = `round(sum(abs(p.get("amount") or 0) for aperte), 2)`.
+Lista vuota/assente, o `_enum_value(doc.get("type")) == "proforma"` → tutti `None`. Altrimenti: "aperta" = `_payment_status(p) != "paid"`; `payment_status` `paid` se nessuna aperta, `not_paid` se tutte aperte, sennò `partially_paid`; `due_date` = min di `str(p["due_date"])[:10]` tra le aperte che ne hanno una, `None` se nessuna; `outstanding` = `round(sum(abs(p.get("amount") or 0) for aperte), 2)`.
 
 - [ ] **Step 4: Verifica che passino**
 
@@ -109,6 +117,17 @@ def test_list_invoices_reports_payment_status(server_module):
     assert row["due_date"] == "2026-03-09"
     assert row["outstanding"] == 610.0
 
+def test_list_invoices_credit_note_payment_status(server_module):
+    server = server_module
+    payload = _issued_doc([_rate(-244.0, "2026-02-09")]); payload["type"] = "credit_note"
+    doc = MagicMock(); doc.to_dict.return_value = payload
+    listed = MagicMock(); listed.data = [doc]; listed.last_page = 1
+    with patch.object(server.issued_api, "list_issued_documents", return_value=listed):
+        row = json.loads(_run(server.call_tool("list_invoices", {"year": 2026, "type": "credit_note"}))[0].text)["documents"][0]
+    assert row["total"] == -244.0
+    assert row["payment_status"] == "not_paid"
+    assert row["outstanding"] == 244.0
+
 def test_list_received_documents_reports_payment_status(server_module):
     server = server_module
     doc = MagicMock()
@@ -120,19 +139,19 @@ def test_list_received_documents_reports_payment_status(server_module):
     assert row["outstanding"] == 610.0
 ```
 
-- [ ] **Step 6: Verifica che falliscano**, poi aggiungi `**_payment_summary(d)` al dict di riga in entrambi gli handler; aggiungi alle due `description` dei `Tool` la frase: "Ogni documento riporta payment_status (paid / not_paid / partially_paid, null se il documento non ha rate), due_date (prima scadenza aperta) e outstanding (importo ancora da incassare/pagare; le rate stornate contano come aperte)." Aggiorna le due `description` in `manifest.json`.
+- [ ] **Step 6: Verifica che falliscano**, poi aggiungi `**_payment_summary(d)` al dict di riga in entrambi gli handler; aggiungi alle due `description` dei `Tool` la frase: "Ogni documento riporta payment_status (paid / not_paid / partially_paid; null se il documento non ha rate o è una proforma, che non è un credito), due_date (prima scadenza aperta) e outstanding: importo ancora da incassare/pagare, sempre positivo e calcolato sulle rate (le stornate contano come aperte). Non sottrarlo da total: total ha il segno del documento e, sui documenti passivi, è il lordo, mentre le rate sono al netto della ritenuta d'acconto." Aggiorna il paragrafo "Listings" del README nello stesso senso. Aggiorna le due `description` in `manifest.json`.
 
 - [ ] **Step 7: Suite completa**
 
 Run: `uv run --no-project --with-requirements requirements.txt --with pytest pytest -q tests/`
 Expected: tutti PASS (incluso `test_branding.py`).
 
-- [ ] **Step 8: CHANGELOG** — sotto `## v2.1.0`: `- CHANGE: list_invoices e list_received_documents riportano per ogni documento payment_status, due_date (prima scadenza aperta) e outstanding, letti da payments_list senza chiamate aggiuntive; reversed conta come aperta, gli importi sono in valore assoluto, un documento senza rate dà null.`
+- [ ] **Step 8: CHANGELOG** — sotto `## v2.1.0`: `- CHANGE: list_invoices e list_received_documents riportano per ogni documento payment_status, due_date (prima scadenza aperta) e outstanding, letti da payments_list senza chiamate aggiuntive; reversed conta come aperta, gli importi sono in valore assoluto e calcolati sulle rate, un documento senza rate o una proforma dà null.`
 
 - [ ] **Step 9: Commit**
 
 ```bash
-git add server.py manifest.json CHANGELOG.md tests/test_tools_payments.py
+git add server.py manifest.json README.md CHANGELOG.md tests/test_tools_payments.py
 git commit -m "feat: stato di pagamento per riga in list_invoices e list_received_documents"
 ```
 
@@ -186,6 +205,24 @@ def test_resolve_payment_account_still_missing_after_refetch(server_module):
     assert account is None and "999" in error
     assert call.call_count == 1
 
+def test_resolve_payment_account_no_refetch_on_ambiguous(server_module):
+    server = server_module
+    import cache as cache_mod; cache_mod.invalidate_all(100)
+    server.fetch_payment_accounts(company_id=100)
+    with patch.object(server.info_api, "list_payment_accounts") as call:
+        account, error = server.resolve_payment_account("a")  # Banca Intesa e Cassa contanti
+    assert account is None and "ambiguo" in error
+    call.assert_not_called()
+
+def test_resolve_payment_account_no_refetch_on_empty_registry(server_module):
+    server = server_module
+    import cache as cache_mod; cache_mod.invalidate_all(100)
+    with patch.object(server.info_api, "list_payment_accounts",
+                      return_value=_accounts_response([])) as call:
+        account, error = server.resolve_payment_account(110)
+    assert account is None and "vuota" in error
+    assert call.call_count == 1  # un registro vuoto non va in cache: la prima lettura era già fresca
+
 def test_resolve_payment_account_refetch_failure_propagates(server_module):
     server = server_module
     import cache as cache_mod; cache_mod.invalidate_all(100)
@@ -202,7 +239,7 @@ def test_resolve_payment_account_refetch_failure_propagates(server_module):
 Run: `uv run --no-project --with-requirements requirements.txt --with pytest pytest -q tests/test_tools_payments.py -k resolve_payment_account`
 Expected: FAIL su `refetches_on_miss` (error non None) e sui `call_count == 1` (0 chiamate).
 
-- [ ] **Step 3: Implementa** — estrai la ricerca attuale (id / nome esatto / sottostringa unica) in una funzione locale o helper `_match_payment_account(accounts, value) -> (account, error)`; in `resolve_payment_account` chiamala, e se `account is None` e l'errore non è "ambiguo", fai `cache.invalidate("payment_accounts", COMPANY_ID)`, rileggi con `fetch_payment_accounts(company_id=COMPANY_ID)` e richiama il match una volta. Un nome ambiguo non va riletto (il conto esiste, va solo specificato). Verifica che `cache` sia già importato in `server.py`.
+- [ ] **Step 3: Implementa** — estrai la ricerca attuale (id / nome esatto / sottostringa unica) in una funzione locale o helper `_match_payment_account(accounts, value) -> (account, error)`; in `resolve_payment_account` chiamala, e se `account is None` e l'errore non è "ambiguo", fai `cache.invalidate("payment_accounts", COMPANY_ID)`, rileggi con `fetch_payment_accounts(company_id=COMPANY_ID)` e richiama il match una volta. Nessun refetch se il nome è ambiguo (il conto esiste, va solo specificato) né se l'anagrafica è vuota (l'uscita anticipata attuale resta: `cache.cached` non salva un risultato vuoto, quindi la prima lettura era già dall'API). Verifica che `cache` sia già importato in `server.py`.
 
 - [ ] **Step 4: Suite completa**
 

@@ -52,27 +52,37 @@ chiamata in più), con `_payment_status` per normalizzare:
 - Documento senza `payments_list` (es. documento passivo creato fuori dal server):
   `payment_status`, `due_date` e `outstanding` sono `null`. Non si inventa una
   rata in lettura.
+- Proforma: i tre campi sono `null`. Una proforma non si incassa (diventa fattura
+  con `convert_proforma_to_invoice`), e un `outstanding` > 0 verrebbe letto come
+  credito aperto.
+- `outstanding` non è confrontabile con `total` della stessa riga: `total` ha il
+  segno del documento e, sui passivi, è il lordo, mentre le rate sono al netto
+  della ritenuta d'acconto. Le `description` dei tool lo dicono esplicitamente.
 
 La logica sta in un helper unico usato da entrambi i tool. Le descrizioni dei due
-tool menzionano i nuovi campi (il modello legge quelle, non il README).
+tool menzionano i nuovi campi (il modello legge quelle, non il README); il
+paragrafo "Listings" del README li cita per l'utente.
 
 ### Conto di saldo non trovato
 
 In `resolve_payment_account`, se l'id o il nome non corrisponde a nessun conto in
 cache: `cache.invalidate("payment_accounts", COMPANY_ID)`, rilettura, nuovo
 tentativo. Una sola volta. Se fallisce ancora, il messaggio d'errore resta quello
-attuale. Il refetch invalida la cache anche per `list_payment_accounts`, che vede
+attuale. Nessun refetch se il nome è ambiguo (il conto esiste) o se l'anagrafica è
+vuota (un risultato vuoto non va in cache, quindi la lettura era già fresca). Il refetch invalida la cache anche per `list_payment_accounts`, che vede
 così il conto nuovo.
 
 ### Test e changelog
 
 - Test mock in `tests/test_tools_payments.py`: i tre stati, `reversed`, nota di
-  credito con importi negativi, documento senza rate, entrambi i tool; refetch su
+  credito con importi negativi (anche via tool), proforma, documento senza rate,
+  entrambi i tool; refetch su
   mancato match (trovato al secondo giro / non trovato dopo il refetch / nessun
-  refetch quando il primo giro trova il conto).
+  refetch quando il primo giro trova il conto, né su nome ambiguo o anagrafica vuota).
 - Voci `CHANGELOG.md` (`- CHANGE:` per i campi, `- FIX:` per il refetch) sotto la
-  `## v` in cima. Nessuna modifica a `manifest.json` o alla tabella README: i tool
-  non cambiano.
+  `## v` in cima. In `manifest.json` cambiano solo le `description` dei due tool
+  di elenco; nel README il paragrafo "Listings", non la tabella (i tool restano
+  gli stessi).
 
 ## Lasciato a chi implementa
 

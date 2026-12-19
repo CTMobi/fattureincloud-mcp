@@ -2544,7 +2544,7 @@ async def call_tool(name: str, arguments: dict) -> list[TextContent]:
             return [TextContent(type="text", text=json.dumps(result, indent=2, ensure_ascii=False))]
 
         else:
-            return [TextContent(type="text", text=f"Tool '{name}' non trovato")]
+            return _error(f"Tool '{name}' non trovato")
 
     except Exception as e:
         # the traceback carries local paths and internal structure, and an MCP

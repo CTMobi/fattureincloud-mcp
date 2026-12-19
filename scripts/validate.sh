@@ -5,7 +5,7 @@
 # Checks:
 #   - dist/fattureincloud.mcpb exists and passes `mcpb validate`
 #   - manifest.json version matches pyproject.toml and CHANGELOG
-#   - all tools in manifest carry annotations
+#   - the tools in manifest.json match those served by the packed .mcpb bundle
 #   - icon.png is present (warns if not 512x512)
 #   - privacy_policy_url responds 200 OK
 set -euo pipefail

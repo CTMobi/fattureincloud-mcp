@@ -162,15 +162,18 @@ def resolve_payment_account(value):
     A value that matches nothing is looked up once more in a freshly read
     registry, so an account created after the last read is found without
     waiting for the 24h cache to expire."""
+    empty = ("L'anagrafica conti (/info/payment_accounts) è vuota: nessun conto "
+             "a cui associare il pagamento.")
     accounts = fetch_payment_accounts(company_id=COMPANY_ID)
     if not accounts:
         # never cached, so this read already came from the API: no refetch
-        return None, ("L'anagrafica conti (/info/payment_accounts) è vuota: nessun conto "
-                      "a cui associare il pagamento.")
+        return None, empty
     account, error, retryable = _match_payment_account(accounts, value)
     if retryable:
         cache.invalidate("payment_accounts", COMPANY_ID)
         accounts = fetch_payment_accounts(company_id=COMPANY_ID)
+        if not accounts:
+            return None, empty
         account, error, _ = _match_payment_account(accounts, value)
     return account, error
 
@@ -782,7 +785,7 @@ async def list_tools():
     return [
         Tool(
             name="list_invoices",
-            description="Lista documenti emessi. Ritorna {count, page, pages, truncated, documents}: una pagina di 100 documenti, con truncated=true se ce ne sono altre — in quel caso chiedi la pagina successiva con page. Ogni documento riporta payment_status (paid / not_paid / partially_paid; null se il documento non ha rate o non è un credito: proforma, preventivo, ordine, DDT), due_date (prima scadenza aperta) e outstanding: importo ancora da incassare/pagare, sempre positivo e calcolato sulle rate (le stornate contano come aperte). Non sottrarlo da total: total ha il segno del documento e, sui documenti passivi, è il lordo, mentre le rate sono al netto della ritenuta d'acconto. Parametri: year (int), month (int opzionale), query (str opzionale), type (str opzionale: invoice, credit_note, proforma — default: invoice), page (int opzionale)",
+            description="Lista documenti emessi. Ritorna {count, page, pages, truncated, documents}: una pagina di 100 documenti, con truncated=true se ce ne sono altre — in quel caso chiedi la pagina successiva con page. Ogni documento riporta payment_status (paid / not_paid / partially_paid; null se il documento non ha rate o non è un credito: proforma, preventivo, ordine, DDT), due_date (prima scadenza aperta) e outstanding: importo ancora da incassare/pagare, sempre positivo e calcolato sulle rate (le stornate contano come aperte). Non sottrarlo da total: total ha il segno del documento (negativo sulle note di credito). Parametri: year (int), month (int opzionale), query (str opzionale), type (str opzionale: invoice, credit_note, proforma — default: invoice), page (int opzionale)",
             inputSchema={
                 "type": "object",
                 "properties": {

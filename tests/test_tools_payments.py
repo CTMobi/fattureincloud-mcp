@@ -4465,3 +4465,15 @@ def test_payment_summary_non_receivable_types_are_null(server_module, doc_type):
     doc["type"] = doc_type
     assert server_module._payment_summary(doc) == \
         {"payment_status": None, "due_date": None, "outstanding": None}
+
+
+def test_resolve_payment_account_refetch_of_empty_registry_says_empty(server_module):
+    """A re-read that comes back empty reports the empty registry, not an
+    account missing from an empty list."""
+    server = server_module
+    import cache as cache_mod; cache_mod.invalidate_all(100)
+    server.fetch_payment_accounts(company_id=100)
+    with patch.object(server.info_api, "list_payment_accounts",
+                      return_value=_accounts_response([])):
+        account, error = server.resolve_payment_account(999)
+    assert account is None and "vuota" in error

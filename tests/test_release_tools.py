@@ -160,3 +160,9 @@ def test_bump_sh_rejects_bad_level():
     r = subprocess.run([str(ROOT / "scripts" / "bump.sh"), "huge"],  # nosec B603
                        capture_output=True, text=True)
     assert r.returncode != 0 and "patch|minor|major" in r.stderr
+
+
+def test_write_version_keeps_the_blank_line_after_unreleased(repo):
+    (repo / "CHANGELOG.md").write_text("# Changelog\n\n## Unreleased\n\nIntro.\n\n- Z\n\n## v2.2.0\n- X\n")
+    write_version(repo, "2.3.0")
+    assert (repo / "CHANGELOG.md").read_text().startswith("# Changelog\n\n## v2.3.0\n\nIntro.\n")

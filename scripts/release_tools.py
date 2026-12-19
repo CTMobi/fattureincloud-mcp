@@ -103,9 +103,9 @@ def write_version(root: Path, version: str) -> None:
     changelog = root / "CHANGELOG.md"
     text = changelog.read_text()
     heading = f"## v{version}"
-    if re.search(rf"^{re.escape(heading)}\s*$", text, re.M):
+    if re.search(rf"^{re.escape(heading)}[ \t]*$", text, re.M):
         return
-    text, n = re.subn(r"^## Unreleased\s*$", heading, text, count=1, flags=re.M)
+    text, n = re.subn(r"^## Unreleased[ \t]*$", heading, text, count=1, flags=re.M)
     if not n:
         text, n = re.subn(r"^# Changelog[ \t]*\n+", f"# Changelog\n\n{heading}\n\n", text, count=1, flags=re.M)
         if not n:

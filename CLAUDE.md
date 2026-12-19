@@ -2,7 +2,7 @@
 
 This file provides guidance to Claude Code (claude.ai/code) when working with code in this repository.
 
-MCP server (stdio) exposing the FattureInCloud (FIC) API v2 as tools. CTMobi fork of `aringad/fattureincloud-mcp` (MIT); README.md has the user-facing tool list and semantics.
+MCP server (stdio) exposing the FattureInCloud (FIC) API v2 as tools. CTMobi fork of an MIT project (see the README's Credits section); README.md has the user-facing tool list and semantics.
 
 ## Commands
 
@@ -15,14 +15,15 @@ uv run --no-project --with-requirements requirements.txt --with pytest pytest -q
 
 - Tests are mock-only (no real FIC calls) and must stay green before any PR.
 - `./scripts/build.sh` builds `dist/fattureincloud.mcpb`. It needs the `mcpb` CLI from npm.
-- `build.sh` prefers `python3.12`, the interpreter Claude Desktop uses. Override it with `BUILD_PYTHON`.
-- `./scripts/validate.sh` checks version coherence and that the packed bundle starts and serves exactly the tools in `manifest.json`. Run it after `build.sh` whenever tools or versions change.
+- `build.sh` prefers `python3.12`, but the manifest launches plain `python3`, whichever one Claude Desktop resolves. Set `BUILD_PYTHON` to the target runtime's minor version, or bundled native wheels (e.g. `pydantic_core`) fail to import.
+- `./scripts/validate.sh` checks version coherence and imports the packed `server.py`, then compares `list_tools()` against `manifest.json`. It does not launch the stdio server. Run it after `build.sh` whenever tools or versions change.
+- `validate.sh` needs `mcpb`, `jq`, `unzip` and `python3`. Without them it prints `WARN`, skips the check and can still end `OK`, so read the warnings.
 
 ## Git workflow
 
-- PRs target `main-ctmobi`, not `main`. `origin/main` is stale; `upstream` (a local remote, if configured) is the original Mediaform repo.
+- PRs target `main-ctmobi`, not `main`. `origin/main` is stale; `upstream` (a local remote, if configured) is the original project.
 - Conventional commits (`feat:`, `fix:`, `docs:`, `chore:`, `test:`, `ci:`).
-- `tests/test_branding.py` fails if an upstream merge brings Mediaform branding back. Keep Mediaform's line in `LICENSE`.
+- `tests/test_branding.py` fails if the upstream name appears in a tracked file outside its allow-list (`LICENSE`, `CHANGELOG.md`, `AUDIT_REPORT.md`, the README's Credits section). Keep the original copyright line in `LICENSE`, and don't name the upstream in new files such as this one.
 
 ## Architecture
 
@@ -65,10 +66,12 @@ Tests call `asyncio.run(server.call_tool(name, args))` and assert the JSON in th
 - A PUT replaces arrays wholesale. Send the **whole** `payments_list` / `items_list` with only the intended entries changed, or the others are lost.
 - SDK request models default `type` and `show_totals`. Echo the document's own values in every modify body, or a credit note becomes an invoice.
 - VAT is chosen by `vat.id`; `vat.value` is read-only. Resolve rates with `resolve_vat_type` / `resolve_vat_id`, and refuse ambiguous 0% rates rather than guessing.
-- `amount_gross` is read-only and the SDK's `to_dict()` drops it. Recompose it from net + VAT, or read totals from the installments (`_stored_totals`).
+- `amount_gross` is read-only and the SDK's `to_dict()` drops it. Recompose it with `_gross_of` (net + VAT). The installments (`_stored_totals`) are the payable amount, which `_amount_due_of` gives as gross less withholding: never use them as the gross.
 - `to_dict()` returns enum members, not strings. Normalize with `_enum_value` / `_payment_status`.
-- Rebuild paths (`update_document`, `duplicate_invoice`, `convert_proforma_to_invoice`) must echo lines, `payment_terms.type`, `payment_method`, `ei_data` and amount modifiers as stored. Rebuilding from a few fields silently drops data.
-- Creation paths send `options.fix_payments` so FIC sizes the installment. The local total ignores ritenuta, cassa, rivalsa, bollo and split payment.
+- Rebuild paths must echo lines, `payment_terms.type`, `payment_method` and `ei_data` as stored. Rebuilding from a few fields silently drops data.
+  - `update_document` modifies the stored document: when the lines are untouched it echoes them with their `id`, and it leaves the stored amount modifiers out of the PUT.
+  - `duplicate_invoice` and `convert_proforma_to_invoice` create a new document: they strip line `id`s and copy the amount modifiers (`_amount_modifiers_of`).
+- Issued-document creation paths send `options.fix_payments` so FIC sizes the installment, since the local total ignores ritenuta, cassa, rivalsa, bollo and split payment. `update_document` sends it only when it rebuilds the installment. `create_received_document` sends no `options`: it builds one explicit installment from net + VAT.
 - Received document types are `expense | passive_credit_note | passive_delivery_note | self_invoice` (`credit_note` is only an accepted alias).
 - When behaviour is unclear, check the official OpenAPI spec (`fattureincloud/openapi-fattureincloud`). CHANGELOG entries cite its line numbers.
 

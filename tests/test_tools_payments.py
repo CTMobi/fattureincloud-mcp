@@ -4267,3 +4267,109 @@ def test_unknown_tool_returns_structured_error(server_module):
     result = _run(server_module.call_tool("no_such_tool", {}))
     payload = json.loads(result[0].text)
     assert payload == {"success": False, "error": "Tool 'no_such_tool' non trovato"}
+
+
+# --------------------------------------------------------------------------
+# payment status in listings
+
+
+def test_payment_summary_states(server_module):
+    s = server_module._payment_summary
+    assert s(_issued_doc([_rate(1220.0, "2026-02-09", "paid")])) == \
+        {"payment_status": "paid", "due_date": None, "outstanding": 0.0}
+    assert s(_issued_doc([_rate(610.0, "2026-02-09", "paid"), _rate(610.0, "2026-03-09")])) == \
+        {"payment_status": "partially_paid", "due_date": "2026-03-09", "outstanding": 610.0}
+    assert s(_issued_doc([_rate(500.0, "2026-04-01"), _rate(720.0, "2026-03-01")])) == \
+        {"payment_status": "not_paid", "due_date": "2026-03-01", "outstanding": 1220.0}
+
+
+def test_payment_summary_reversed_counts_as_open(server_module):
+    out = server_module._payment_summary(_issued_doc([_rate(1220.0, "2026-02-09", "reversed")]))
+    assert out == {"payment_status": "not_paid", "due_date": "2026-02-09", "outstanding": 1220.0}
+
+
+def test_payment_summary_credit_note_negative_amounts(server_module):
+    out = server_module._payment_summary(_issued_doc([_rate(-244.0, "2026-02-09")]))
+    assert out["outstanding"] == 244.0
+
+
+def test_payment_summary_without_installments(server_module):
+    nulls = {"payment_status": None, "due_date": None, "outstanding": None}
+    assert server_module._payment_summary(_received_doc(None)) == nulls
+    assert server_module._payment_summary(_received_doc([])) == nulls
+
+
+def test_payment_summary_proforma_is_null(server_module):
+    doc = _issued_doc([_rate(1220.0, "2026-02-09")])
+    doc["type"] = "proforma"
+    assert server_module._payment_summary(doc) == \
+        {"payment_status": None, "due_date": None, "outstanding": None}
+
+
+def test_payment_summary_tolerates_missing_status_and_amount(server_module):
+    out = server_module._payment_summary(_issued_doc([{"amount": None, "due_date": "2026-02-09"}]))
+    assert out == {"payment_status": "not_paid", "due_date": "2026-02-09", "outstanding": 0.0}
+
+
+def test_payment_summary_sdk_shaped_dates(server_module):
+    doc = _sdk_shaped(_issued_doc([_rate(1220.0, "2026-02-09")]))
+    out = server_module._payment_summary(doc)
+    assert out["due_date"] == "2026-02-09"
+    assert out["payment_status"] == "not_paid"
+
+
+def test_list_invoices_reports_payment_status(server_module):
+    server = server_module
+    doc = MagicMock()
+    doc.to_dict.return_value = _issued_doc([_rate(610.0, "2026-02-09", "paid"), _rate(610.0, "2026-03-09")])
+    listed = MagicMock(); listed.data = [doc]; listed.last_page = 1
+    with patch.object(server.issued_api, "list_issued_documents", return_value=listed):
+        row = json.loads(_run(server.call_tool("list_invoices", {"year": 2026}))[0].text)["documents"][0]
+    assert row["payment_status"] == "partially_paid"
+    assert row["due_date"] == "2026-03-09"
+    assert row["outstanding"] == 610.0
+
+
+def test_list_invoices_credit_note_payment_status(server_module):
+    server = server_module
+    payload = _issued_doc([_rate(-244.0, "2026-02-09")]); payload["type"] = "credit_note"
+    doc = MagicMock(); doc.to_dict.return_value = payload
+    listed = MagicMock(); listed.data = [doc]; listed.last_page = 1
+    with patch.object(server.issued_api, "list_issued_documents", return_value=listed):
+        row = json.loads(_run(server.call_tool("list_invoices", {"year": 2026, "type": "credit_note"}))[0].text)["documents"][0]
+    assert row["total"] == -244.0
+    assert row["payment_status"] == "not_paid"
+    assert row["outstanding"] == 244.0
+
+
+def test_list_received_documents_reports_payment_status(server_module):
+    server = server_module
+    doc = MagicMock()
+    doc.to_dict.return_value = _received_doc([_rate(610.0, "2026-01-10")])
+    listed = MagicMock(); listed.data = [doc]; listed.last_page = 1
+    with patch.object(server.received_api, "list_received_documents", return_value=listed):
+        row = json.loads(_run(server.call_tool("list_received_documents", {"year": 2026}))[0].text)["documents"][0]
+    assert row["payment_status"] == "not_paid"
+    assert row["outstanding"] == 610.0
+
+
+def test_list_received_documents_outstanding_is_net_of_withholding(server_module):
+    server = server_module
+    payload = _received_doc([_rate(510.0, "2026-01-10")]); payload["amount_withholding_tax"] = 100.0
+    doc = MagicMock(); doc.to_dict.return_value = payload
+    listed = MagicMock(); listed.data = [doc]; listed.last_page = 1
+    with patch.object(server.received_api, "list_received_documents", return_value=listed):
+        row = json.loads(_run(server.call_tool("list_received_documents", {"year": 2026}))[0].text)["documents"][0]
+    assert row["total"] == 610.0
+    assert row["outstanding"] == 510.0
+
+
+def test_list_invoices_tolerates_installment_without_amount(server_module):
+    server = server_module
+    doc = MagicMock()
+    doc.to_dict.return_value = _issued_doc([{"amount": None, "due_date": "2026-02-09"}, _rate(1220.0, "2026-03-09")])
+    listed = MagicMock(); listed.data = [doc]; listed.last_page = 1
+    with patch.object(server.issued_api, "list_issued_documents", return_value=listed):
+        row = json.loads(_run(server.call_tool("list_invoices", {"year": 2026}))[0].text)["documents"][0]
+    assert row["total"] == 1220.0
+    assert row["outstanding"] == 1220.0

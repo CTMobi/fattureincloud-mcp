@@ -67,8 +67,7 @@ Then add to your MCP client configuration (for Claude Desktop, `~/Library/Applic
 {
   "mcpServers": {
     "fattureincloud": {
-      "command": "python",
-      "args": ["-m", "fattureincloud_mcp"],
+      "command": "fattureincloud-mcp",
       "env": {
         "FIC_ACCESS_TOKEN": "a/xxxxx.yyyyy.zzzzz",
         "FIC_COMPANY_ID": "123456",

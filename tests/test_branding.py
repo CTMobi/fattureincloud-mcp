@@ -25,8 +25,21 @@ def test_pyproject_identity():
     assert 'Repository = "https://github.com/CTMobi/fattureincloud-mcp"' in text
 
 
+CONSOLE_SCRIPT = "fattureincloud-mcp"
+
+
 def test_console_script_unchanged():
-    assert 'fattureincloud-mcp = "server:main"' in (ROOT / "pyproject.toml").read_text()
+    # Anchored: "ctmobi-fattureincloud-mcp = ..." must not satisfy it.
+    text = (ROOT / "pyproject.toml").read_text()
+    assert re.search(
+        rf'^\[project\.scripts\]\n{CONSOLE_SCRIPT} = "server:main"$', text, re.M
+    )
+
+
+def test_readme_manual_config_runs_console_script():
+    text = (ROOT / "README.md").read_text()
+    assert f'"command": "{CONSOLE_SCRIPT}"' in text
+    assert "fattureincloud_mcp" not in text  # no such module: py-modules are server, cache
 
 
 def test_server_json_identity():

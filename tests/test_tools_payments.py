@@ -4228,3 +4228,32 @@ def test_create_received_document_does_not_warn_when_the_installment_matches(ser
         paid_date="2025-12-14", payment_account=111)
 
     assert "warning" not in payload
+
+
+def test_create_received_document_accepts_an_account_fic_assigned(server_module):
+    """Paid with no account given: an account FIC fills in is not a mismatch,
+    and its name comes from the stored installment."""
+    stored = _rate(13.12, "2025-12-14", "paid", paid_date="2025-12-14",
+                   payment_account={"id": 110, "name": "Banca Intesa", "type": "standard"})
+    payload, _ = _create_received(
+        server_module, _created_received([stored]), paid_date="2025-12-14")
+
+    assert "warning" not in payload
+    assert payload["payment"]["payment_account"] == {"id": 110, "name": "Banca Intesa"}
+
+
+def test_create_received_document_tolerates_float_noise_in_the_amount(server_module):
+    payload, _ = _create_received(
+        server_module, _created_received([_rate(13.120000000000001, "2025-12-14")]))
+
+    assert "warning" not in payload
+
+
+def test_create_received_document_reports_the_stored_account_name(server_module):
+    stored = _rate(13.12, "2025-12-14", "paid", paid_date="2025-12-14",
+                   payment_account={"id": 111, "name": "Cassa sede", "type": "standard"})
+    payload, _ = _create_received(
+        server_module, _created_received([stored]),
+        paid_date="2025-12-14", payment_account=111)
+
+    assert payload["payment"]["payment_account"] == {"id": 111, "name": "Cassa sede"}

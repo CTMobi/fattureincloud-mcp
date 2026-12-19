@@ -2511,16 +2511,28 @@ async def call_tool(name: str, arguments: dict) -> list[TextContent]:
                 if entry.get("payment_account"):
                     account_id = entry["payment_account"]["id"]
                     row["payment_account"] = {"id": account_id}
-                    if account and account["id"] == account_id:
+                    # _payment_entry keeps id and type only: the name is read
+                    # off the stored installment, the cached one is a fallback
+                    stored_raw = stored[0].get("payment_account")
+                    if hasattr(stored_raw, "to_dict"):
+                        stored_raw = stored_raw.to_dict()
+                    stored_name = (stored_raw or {}).get("name")
+                    if stored_name:
+                        row["payment_account"]["name"] = stored_name
+                    elif account and account["id"] == account_id:
                         row["payment_account"]["name"] = account["name"]
                 result["payment"] = row
                 # success says the document exists; whether it carries the
                 # payment asked for is only known by comparing the two
                 sent_account = (payment.get("payment_account") or {}).get("id")
                 stored_account = (entry.get("payment_account") or {}).get("id")
-                diff = [k for k in ("amount", "due_date", "status", "paid_date")
+                diff = [k for k in ("due_date", "status", "paid_date")
                         if entry.get(k) != payment.get(k)]
-                if stored_account != sent_account:
+                if (not isinstance(entry.get("amount"), (int, float))
+                        or abs(entry["amount"] - payment["amount"]) >= 0.005):
+                    diff.insert(0, "amount")
+                # an account FIC fills in when none was given is not a mismatch
+                if sent_account is not None and stored_account != sent_account:
                     diff.append("payment_account")
                 if diff:
                     result["warning"] = (f"La rata salvata differisce da quella inviata "

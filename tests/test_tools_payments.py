@@ -4453,3 +4453,15 @@ def test_resolve_payment_account_refetch_failure_propagates(server_module):
         with pytest.raises(RuntimeError):
             server.resolve_payment_account(999)
     assert call.call_count == 1
+
+
+@pytest.mark.parametrize("doc_type", [
+    "quote", "order", "delivery_note", "work_report", "supplier_order", "passive_delivery_note",
+])
+def test_payment_summary_non_receivable_types_are_null(server_module, doc_type):
+    """Like a proforma, these documents are not receivables or payables:
+    installments on them must not read as an open credit or debt."""
+    doc = _issued_doc([_rate(1220.0, "2026-02-09")])
+    doc["type"] = doc_type
+    assert server_module._payment_summary(doc) == \
+        {"payment_status": None, "due_date": None, "outstanding": None}

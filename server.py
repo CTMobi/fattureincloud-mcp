@@ -221,14 +221,23 @@ def _payment_status(p):
     return str(raw).split(".")[-1].lower()
 
 
+# Documents whose installments are not a receivable or a payable: a quote, an
+# order or a delivery note is not collected, and a proforma becomes an invoice.
+_NOT_RECEIVABLE_TYPES = {
+    "proforma", "quote", "order", "delivery_note", "work_report",
+    "supplier_order", "passive_delivery_note",
+}
+
+
 def _payment_summary(doc):
     """Payment state of one listed document: payment_status, due_date of the
     first open installment, outstanding amount. A reversed installment counts
     as open, as in get_situation; amounts are magnitudes because credit notes
-    may store them negative. A proforma is not a receivable, and a document
-    without installments has nothing to report: both give nulls."""
+    may store them negative. A proforma (or quote, order, delivery note) is
+    not a receivable, and a document without installments has nothing to
+    report: both give nulls."""
     payments = doc.get("payments_list") or []
-    if not payments or _enum_value(doc.get("type")) == "proforma":
+    if not payments or _enum_value(doc.get("type")) in _NOT_RECEIVABLE_TYPES:
         return {"payment_status": None, "due_date": None, "outstanding": None}
     open_ = [p for p in payments if _payment_status(p) != "paid"]
     if not open_:
@@ -773,7 +782,7 @@ async def list_tools():
     return [
         Tool(
             name="list_invoices",
-            description="Lista documenti emessi. Ritorna {count, page, pages, truncated, documents}: una pagina di 100 documenti, con truncated=true se ce ne sono altre — in quel caso chiedi la pagina successiva con page. Ogni documento riporta payment_status (paid / not_paid / partially_paid; null se il documento non ha rate o è una proforma, che non è un credito), due_date (prima scadenza aperta) e outstanding: importo ancora da incassare/pagare, sempre positivo e calcolato sulle rate (le stornate contano come aperte). Non sottrarlo da total: total ha il segno del documento e, sui documenti passivi, è il lordo, mentre le rate sono al netto della ritenuta d'acconto. Parametri: year (int), month (int opzionale), query (str opzionale), type (str opzionale: invoice, credit_note, proforma — default: invoice), page (int opzionale)",
+            description="Lista documenti emessi. Ritorna {count, page, pages, truncated, documents}: una pagina di 100 documenti, con truncated=true se ce ne sono altre — in quel caso chiedi la pagina successiva con page. Ogni documento riporta payment_status (paid / not_paid / partially_paid; null se il documento non ha rate o non è un credito: proforma, preventivo, ordine, DDT), due_date (prima scadenza aperta) e outstanding: importo ancora da incassare/pagare, sempre positivo e calcolato sulle rate (le stornate contano come aperte). Non sottrarlo da total: total ha il segno del documento e, sui documenti passivi, è il lordo, mentre le rate sono al netto della ritenuta d'acconto. Parametri: year (int), month (int opzionale), query (str opzionale), type (str opzionale: invoice, credit_note, proforma — default: invoice), page (int opzionale)",
             inputSchema={
                 "type": "object",
                 "properties": {
@@ -1039,7 +1048,7 @@ async def list_tools():
         ),
         Tool(
             name="list_received_documents",
-            description="Lista fatture PASSIVE (ricevute dai fornitori). Ritorna {count, page, pages, truncated, documents}: una pagina di 100 documenti, con truncated=true se ce ne sono altre — in quel caso chiedi la pagina successiva con page. Ogni documento riporta payment_status (paid / not_paid / partially_paid; null se il documento non ha rate o è una proforma, che non è un credito), due_date (prima scadenza aperta) e outstanding: importo ancora da incassare/pagare, sempre positivo e calcolato sulle rate (le stornate contano come aperte). Non sottrarlo da total: total ha il segno del documento e, sui documenti passivi, è il lordo, mentre le rate sono al netto della ritenuta d'acconto. Parametri: year, month (opzionale), type (opzionale: expense, passive_credit_note, passive_delivery_note, self_invoice), page (int opzionale)",
+            description="Lista fatture PASSIVE (ricevute dai fornitori). Ritorna {count, page, pages, truncated, documents}: una pagina di 100 documenti, con truncated=true se ce ne sono altre — in quel caso chiedi la pagina successiva con page. Ogni documento riporta payment_status (paid / not_paid / partially_paid; null se il documento non ha rate o è un DDT passivo, che non è un debito), due_date (prima scadenza aperta) e outstanding: importo ancora da incassare/pagare, sempre positivo e calcolato sulle rate (le stornate contano come aperte). Non sottrarlo da total: total ha il segno del documento e, sui documenti passivi, è il lordo, mentre le rate sono al netto della ritenuta d'acconto. Parametri: year, month (opzionale), type (opzionale: expense, passive_credit_note, passive_delivery_note, self_invoice), page (int opzionale)",
             inputSchema={
                 "type": "object",
                 "properties": {

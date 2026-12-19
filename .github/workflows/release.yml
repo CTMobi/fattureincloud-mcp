@@ -135,19 +135,29 @@ jobs:
         with:
           persist-credentials: false
 
+      # Before the download: nothing from the build job may run here.
+      - name: Release notes
+        run: python3 scripts/release_tools.py notes "$VERSION" > "$RUNNER_TEMP/notes.md"
+
+      # Outside the checkout, so the artifact cannot replace repo files.
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333  # v8
         with:
           name: bundle
+          path: ${{ runner.temp }}/bundle
 
       - name: Publish
         run: |
+          bundle="$RUNNER_TEMP/bundle/fattureincloud-$VERSION.mcpb"
+          files=$(find "$RUNNER_TEMP/bundle" -mindepth 1 | wc -l)
+          if [[ "$files" -ne 1 || ! -f "$bundle" || -L "$bundle" ]]; then
+            echo "::error::the artifact must hold only fattureincloud-$VERSION.mcpb"; exit 1
+          fi
           if [[ "$MODE" == "create" ]]; then
-            python3 scripts/release_tools.py notes "$VERSION" > "$RUNNER_TEMP/notes.md"
-            gh release create "v$VERSION" "fattureincloud-$VERSION.mcpb" \
+            gh release create "v$VERSION" "$bundle" \
               --target "$GITHUB_SHA" --title "v$VERSION" \
               --notes-file "$RUNNER_TEMP/notes.md" --latest=false
           else
-            gh release upload "v$VERSION" "fattureincloud-$VERSION.mcpb" --clobber
+            gh release upload "v$VERSION" "$bundle" --clobber
             # Without --latest=false, publishing a draft would also mark it latest.
             gh release edit "v$VERSION" --draft=false --latest=false
           fi

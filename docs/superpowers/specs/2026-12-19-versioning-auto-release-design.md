@@ -96,7 +96,7 @@ Una regola sola, usata sia da `bump.sh` sia dal check, **senza eccezioni**:
 
 Per confrontare non si usa l'ultimo tag. Se la release del merge precedente è ancora in corso, il suo tag non esiste ancora, ma la sua versione è già sulla base: un confronto con l'ultimo tag accetterebbe di nuovo la stessa versione per la PR successiva.
 
-**Prima release.** *Decisione mia:* non c'è nessun caso speciale per la prima release. La PR che costruisce questo sistema è un `feat:` e porta la versione a `2.2.0`. Il suo merge cambia la versione rispetto a `before`, quindi `release.yml` pubblica `v2.2.0` con le stesse regole di ogni altra release. `v2.1.0` resta nel changelog come sezione mai rilasciata. Il corpo della sezione `v2.2.0` lo dice in una riga ("include anche le modifiche di v2.1.0, mai pubblicata"), così la prima Release non nasconde quelle modifiche.
+**Prima release.** *Decisione mia:* non c'è nessun caso speciale per la prima release. La PR che costruisce questo sistema è un `feat:` e porta la versione a `2.2.0`. Il suo merge cambia la versione rispetto a `before`, quindi `release.yml` pubblica `v2.2.0` con le stesse regole di ogni altra release. `v2.1.0` resta nel changelog come sezione mai rilasciata. Il corpo della sezione `v2.2.0` lo dice in una riga, con un link alla sezione `v2.1.0` di `CHANGELOG.md` sul branch `main-ctmobi`. Così le note della prima Release portano a quelle voci senza bisogno di un caso speciale nel workflow, che pubblica sempre solo la sezione della propria versione.
 
 Prima avevo previsto un "bootstrap" per pubblicare `v2.1.0` senza bump. La review ha mostrato che apre perdite silenziose: un secondo merge entrato mentre la prima release è in corso finisce in una versione già pubblicata. Ha anche bisogno di eccezioni sulle draft. Il bump normale non ha nessuno dei due problemi.
 
@@ -220,6 +220,6 @@ Il workflow non può fare questa verifica. *Decisione mia:* se fallisce, ci si f
 - I test, nella suite `pytest` esistente o come self-check. Almeno uno per ciascuno di questi casi:
   - `bump.sh`;
   - estrazione della sezione del changelog;
-  - calcolo della versione attesa nel check, compreso il caso "nessun tag" (prima release);
+  - calcolo della versione attesa nel check: bump della base anche senza nessun tag, ed errore se il tag della versione attesa esiste già;
   - confronto di versioni dell'avviso;
   - cache dell'avviso: non salva errori e valida il formato.

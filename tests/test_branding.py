@@ -81,14 +81,14 @@ def _readme_section(title: str) -> str:
     return text[start : end if end != -1 else len(text)]
 
 
-def _offending_lines() -> list[str]:
+def _checked_texts():
+    """Yield (path, text) for tracked text files outside the allowed places."""
     git = shutil.which("git")
     assert git, "git is needed to list the tracked files"
     files = subprocess.run(  # nosec B603 - fixed arguments, no user input
         [git, "ls-files", "-z"], cwd=ROOT, capture_output=True, text=True, check=True
     ).stdout.split("\0")
     credits_section = _readme_section("Credits")
-    out = []
     for path in files:
         if not path or path in ALLOWED_FILES or path.startswith(ALLOWED_PREFIXES):
             continue
@@ -98,6 +98,12 @@ def _offending_lines() -> list[str]:
             continue
         if path == "README.md":
             text = text.replace(credits_section, "")
+        yield path, text
+
+
+def _offending_lines() -> list[str]:
+    out = []
+    for path, text in _checked_texts():
         for n, line in enumerate(text.splitlines(), 1):
             if path == "server.py" and SERVER_CREDIT in line:
                 continue
@@ -112,10 +118,10 @@ def test_readme_mcp_name_matches_server_json():
 
 
 def test_readme_credits_upstream():
-    credits = _readme_section("Credits")
-    assert "https://github.com/aringad/fattureincloud-mcp" in credits
-    assert "Mediaform s.c.r.l." in credits
-    assert "MIT" in credits
+    credits_section = _readme_section("Credits")
+    assert "https://github.com/aringad/fattureincloud-mcp" in credits_section
+    assert "Mediaform s.c.r.l." in credits_section
+    assert "MIT" in credits_section
 
 
 def test_readme_install_uses_new_pypi_name():

@@ -189,7 +189,7 @@ Issues and pull requests welcome at <https://github.com/CTMobi/fattureincloud-mc
 For any code change:
 
 1. Fork and branch from `main-ctmobi` (`feat/...`, `fix/...`, `docs/...`).
-2. Run `pytest tests/` — all 39 tests must stay green.
+2. Run `pytest tests/` — all tests must stay green.
 3. New code targeting cost-center / cache / new tools should ship with tests (target ≥80% coverage on new modules).
 4. Conventional commits style (`feat:`, `fix:`, `docs:`, `chore:`, `test:`).
 5. Open a PR. The maintainer reviews changes against the FattureInCloud API contract.

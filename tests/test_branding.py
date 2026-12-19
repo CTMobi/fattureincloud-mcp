@@ -158,3 +158,11 @@ def test_console_scripts_target_a_sync_function():
     funcs = {n.name: n for n in tree.body if isinstance(n, (ast.FunctionDef, ast.AsyncFunctionDef))}
     for name in targets:
         assert isinstance(funcs[name], ast.FunctionDef), f"server:{name} is async"
+
+
+def test_server_json_version_matches_package():
+    # The registry looks up this exact version of the PyPI package.
+    version = re.search(r'^version = "([^"]+)"$', (ROOT / "pyproject.toml").read_text(), re.M)[1]
+    data = json.loads((ROOT / "server.json").read_text())
+    assert data["version"] == version
+    assert data["packages"][0]["version"] == version

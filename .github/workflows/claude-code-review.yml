@@ -33,7 +33,7 @@ jobs:
       actions: read          # per leggere i risultati CI sulla PR
     steps:
       - name: Checkout repository
-        uses: actions/checkout@v4
+        uses: actions/checkout@v6
         with:
           # fetch-depth: 0 -> la action fa `git fetch` del branch della PR per
           # calcolare il diff; serve la storia completa e le credenziali

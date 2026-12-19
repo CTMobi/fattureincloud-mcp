@@ -3,14 +3,14 @@ requires = ["setuptools>=61.0", "wheel"]
 build-backend = "setuptools.build_meta"
 
 [project]
-name = "fattureincloud-mcp"
+name = "ctmobi-fattureincloud-mcp"
 version = "2.1.0"
 description = "MCP Server for Fatture in Cloud API - Italian electronic invoicing with Claude AI"
 readme = "README.md"
 requires-python = ">=3.10"
 license = {text = "MIT"}
 authors = [
-    {name = "Mediaform s.c.r.l.", email = "info@media-form.it"}
+    {name = "CTMobi s.r.l.", email = "security@ctmobi.it"}
 ]
 keywords = [
     "mcp",
@@ -43,10 +43,10 @@ dependencies = [
 ]
 
 [project.urls]
-Homepage = "https://github.com/aringad/fattureincloud-mcp"
-Repository = "https://github.com/aringad/fattureincloud-mcp"
-Issues = "https://github.com/aringad/fattureincloud-mcp/issues"
-Author = "https://media-form.it"
+Homepage = "https://github.com/CTMobi/fattureincloud-mcp"
+Repository = "https://github.com/CTMobi/fattureincloud-mcp"
+Issues = "https://github.com/CTMobi/fattureincloud-mcp/issues"
+Author = "https://www.ctmobi.it"
 
 [project.scripts]
 fattureincloud-mcp = "server:main"

@@ -47,11 +47,13 @@ MCP server that connects Claude (Desktop, Code, or any MCP client) to **FattureI
 
 ### Option 1 — Claude Desktop (MCPB bundle, recommended)
 
-1. Download the latest `fattureincloud.mcpb` from the [GitHub Releases page](https://github.com/CTMobi/fattureincloud-mcp/releases/latest).
+1. Download the latest `fattureincloud-X.Y.Z.mcpb` from the [GitHub Releases page](https://github.com/CTMobi/fattureincloud-mcp/releases/latest).
 2. Drag the `.mcpb` file onto Claude Desktop, or use **Settings → Extensions → Install from file**.
 3. When prompted, fill in your FattureInCloud API token, company ID, and (optional) sender email.
 
-That's it — no Python setup, no virtualenv.
+That's it — no Python setup, no virtualenv: Claude Desktop installs the dependencies from the bundled `uv.lock` on first start. It needs Claude Desktop 19 or later.
+
+**Updates.** An installed bundle does not update itself. When a newer release exists, the server says so: `get_company_info` returns an `aggiornamento` field with the new version and its link, and Claude is told at startup. To update, download the new `.mcpb` and install it over the old one; your settings are kept. Turn the check off with the "New version notice" setting (or `FIC_UPDATE_CHECK=0`).
 
 ### Option 2 — Manual install via PyPI
 
@@ -175,7 +177,7 @@ The label must already exist; centers are managed from FattureInCloud's web UI (
 
 ## Privacy & Data Handling
 
-- API calls go **directly** from your machine to FattureInCloud's servers (`api-v2.fattureincloud.it`). No data is routed through CTMobi or any third-party server.
+- API calls go **directly** from your machine to FattureInCloud's servers (`api-v2.fattureincloud.it`). No data is routed through CTMobi or any third-party server. The only other call is a check of the latest GitHub release of this project, made at most once a day while the cache is enabled, with no account data (opt-out: `FIC_UPDATE_CHECK=0`).
 - The local cache is plaintext JSON in your home directory. You control it.
 - Credentials live only in your `.env` (gitignored), shell, or MCP client `user_config`. They are never logged or transmitted to anyone other than FattureInCloud.
 - Full Privacy Policy: [`docs/PRIVACY.md`](https://github.com/CTMobi/fattureincloud-mcp/blob/main-ctmobi/docs/PRIVACY.md).

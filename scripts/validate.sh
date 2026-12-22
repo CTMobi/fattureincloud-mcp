@@ -8,6 +8,9 @@
 #   - the tools in manifest.json match those served by the packed .mcpb bundle
 #   - icon.png is present (warns if not 512x512)
 #   - privacy_policy_url responds 200 OK
+#
+# A missing tool (mcpb, jq, unzip, uv) only warns and skips its check, unless
+# VALIDATE_STRICT=1 (as in CI), where it fails the run.
 set -euo pipefail
 
 cd "$(dirname "$0")/.."
@@ -17,6 +20,8 @@ MANIFEST="manifest.json"
 fail=0
 warn() { echo "WARN: $*" >&2; }
 err()  { echo "FAIL: $*" >&2; fail=$((fail + 1)); }
+# missing tool: a warning locally, a failure under VALIDATE_STRICT=1
+missing() { if [[ "${VALIDATE_STRICT:-0}" == "1" ]]; then err "$*"; else warn "$*"; fi; }
 
 # 1. manifest.json passes mcpb schema validation
 if [[ ! -f "$MANIFEST" ]]; then
@@ -26,12 +31,12 @@ elif command -v mcpb >/dev/null 2>&1; then
     && echo "manifest.json: schema validation OK" \
     || err "mcpb validate $MANIFEST failed (run 'mcpb validate $MANIFEST' for details)"
 else
-  warn "mcpb CLI missing; skipping manifest validation"
+  missing "mcpb CLI missing; skipping manifest validation"
 fi
 
 # 1b. Bundle exists with reasonable size
 if [[ ! -f "$BUNDLE" ]]; then
-  warn "$BUNDLE not found (run ./scripts/build.sh to produce it)"
+  missing "$BUNDLE not found (run ./scripts/build.sh to produce it)"
 else
   size=$(stat -c '%s' "$BUNDLE" 2>/dev/null || stat -f '%z' "$BUNDLE" 2>/dev/null || echo "")
   if [[ -z "$size" ]]; then
@@ -68,7 +73,7 @@ if [[ -f "$MANIFEST" ]] && command -v jq >/dev/null 2>&1; then
     fi
   fi
 else
-  warn "jq not available or manifest missing; skipping version coherence check"
+  missing "jq not available or manifest missing; skipping version coherence check"
 fi
 
 # 3. Tool coherence: the manifest must match the tools the PACKED server really
@@ -83,9 +88,9 @@ if [[ -f "$MANIFEST" ]] && command -v jq >/dev/null 2>&1; then
   echo "manifest declares $([[ -z "$declared" ]] && echo 0 || wc -l <<< "$declared") tools"
 
   if [[ ! -f "$BUNDLE" ]]; then
-    warn "no bundle to inspect; skipping runtime tool check (run ./scripts/build.sh)"
-  elif ! command -v unzip >/dev/null 2>&1 || ! command -v python3 >/dev/null 2>&1; then
-    warn "unzip or python3 missing; skipping runtime tool check"
+    missing "no bundle to inspect; skipping runtime tool check (run ./scripts/build.sh)"
+  elif ! command -v unzip >/dev/null 2>&1 || ! command -v uv >/dev/null 2>&1; then
+    missing "unzip or uv missing; skipping runtime tool check"
   else
     staging=$(mktemp -d)
     trap 'rm -rf "$staging"' EXIT
@@ -94,10 +99,11 @@ if [[ -f "$MANIFEST" ]] && command -v jq >/dev/null 2>&1; then
       err "$BUNDLE could not be extracted (corrupt bundle? run ./scripts/build.sh)"
       sed 's/^/     /' "$staging/unzip.err" >&2 || true
     else
-      # cwd is the extracted bundle, so `import server` resolves the packed file
-      # and PYTHONPATH=lib its packed dependencies.
-      runtime=$(cd "$staging" && PYTHONPATH=lib FIC_ACCESS_TOKEN=validate FIC_COMPANY_ID=0 \
-        python3 -c '
+      # Run the packed server the way Claude Desktop does: uv installs the
+      # dependencies pinned by the packed uv.lock, and `import server` resolves
+      # the packed file. FIC_UPDATE_CHECK=0 keeps the check off the network.
+      runtime=$(FIC_ACCESS_TOKEN=validate FIC_COMPANY_ID=0 FIC_UPDATE_CHECK=0 \
+        uv run --quiet --frozen --directory "$staging" python -c '
 import asyncio, server
 print("\n".join(sorted(t.name for t in asyncio.run(server.list_tools()))))
 ' 2>"$staging/import.err") || runtime=""

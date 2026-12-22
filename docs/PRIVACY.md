@@ -26,6 +26,7 @@ The Software, when invoked by you, may access the following data through the Fat
 
 - API calls are made **directly from your machine** to FattureInCloud's servers (api-v2.fattureincloud.it).
 - No data is routed through CTMobi's servers.
+- The Software may ask GitHub for the latest release of itself (see section 8). The request carries no account data.
 - A local cache of static reference data is stored on your machine in `~/.fattureincloud-mcp/cache/` (or a directory you specify via `FIC_CACHE_DIR`).
 
 ## 5. Local cache
@@ -36,6 +37,7 @@ To minimize redundant API calls, the Software caches reference data (clients, su
 - Cache files are scoped per FattureInCloud company ID.
 - You can disable caching via `FIC_CACHE_DISABLED=1` or delete the cache directory at any time.
 - The Software does **not** transmit cache contents anywhere.
+- The cache also holds the latest release tag read from GitHub (`_global/latest_release.json`), for 24 hours.
 
 ## 6. Credentials
 
@@ -51,6 +53,8 @@ The Software logs operational messages (API call summaries, errors) to standard 
 
 - **FattureInCloud / TeamSystem S.p.A.:** the upstream service. Their privacy policy applies to data stored in your FattureInCloud account: https://www.fattureincloud.it/privacy-policy/
 - **Anthropic:** if you use Claude Desktop, Anthropic's privacy policy applies to your interactions with Claude: https://www.anthropic.com/legal/privacy
+- **GitHub (GitHub, Inc.):** at startup, and again when company information is read in a session that lasts more than a day, the Software requests `https://api.github.com/repos/CTMobi/fattureincloud-mcp/releases/latest` to tell you when a newer version is available. A valid answer is cached for 24 hours, so this happens at most once a day; with the cache disabled (`FIC_CACHE_DISABLED=1`), or after a failed request, it happens again at the next startup. The request carries only the Software's version in the User-Agent header; GitHub sees your IP address, as with any web request. Turn it off with the "New version notice" setting in Claude Desktop or `FIC_UPDATE_CHECK=0`. GitHub's privacy statement: <https://docs.github.com/site-policy/privacy-policies/github-general-privacy-statement>
+- **PyPI (Python Software Foundation):** when Claude Desktop installs the extension, its Python dependencies are downloaded from PyPI. No account data is sent. <https://policies.python.org/pypi.org/Privacy-Notice/>
 - **CTMobi s.r.l.:** the maintainer. CTMobi does not collect, receive, or process any data through this Software in normal use.
 
 ## 9. Your rights

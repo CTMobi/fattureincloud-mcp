@@ -4490,7 +4490,7 @@ def _created_with_number(number):
 
 
 @pytest.mark.parametrize("number", ["06-00501811", "2026/3466/T"])
-def test_create_received_document_sends_the_invoice_number_untouched(server_module, number):
+def test_create_received_document_keeps_the_invoice_number_content(server_module, number):
     _, create = _create_received(
         server_module, _created_with_number(number), invoice_number=number)
 

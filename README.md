@@ -35,7 +35,7 @@ MCP server that connects Claude (Desktop, Code, or any MCP client) to **FattureI
 | `send_email` | Send a courtesy copy by email |
 | `list_received_documents` | List supplier documents (one page of 100, see `truncated` and `page`; exposes `cost_center` when present) |
 | `get_received_document` | Full detail of a received document by ID |
-| `create_received_document` | Create a passive document / expense (optional `cost_center`; `paid_date` / `payment_account` to register the payment in the same call) |
+| `create_received_document` | Create a passive document / expense (optional `invoice_number`, the supplier's own number; optional `cost_center`; `paid_date` / `payment_account` to register the payment in the same call) |
 | `list_cost_centers` | List configured cost / revenue centers |
 | `list_payment_accounts` | List configured payment accounts (banks, cash, cards) |
 | `set_payment` | Register / clear a payment on an issued or received document |

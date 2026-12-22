@@ -392,13 +392,13 @@ def test_list_received_documents_includes_cost_center(server_module):
     server = server_module
     doc1 = MagicMock()
     doc1.to_dict.return_value = {
-        "id": 1, "number": "F-1", "date": "2026-01-01",
+        "id": 1, "invoice_number": "F-1", "date": "2026-01-01",
         "entity": {"name": "Supplier A"}, "description": "",
         "amount_gross": 100, "rc_center": "Project Alpha",
     }
     doc2 = MagicMock()
     doc2.to_dict.return_value = {
-        "id": 2, "number": "F-2", "date": "2026-01-15",
+        "id": 2, "invoice_number": "F-2", "date": "2026-01-15",
         "entity": {"name": "Supplier B"}, "description": "",
         "amount_gross": 200,
     }

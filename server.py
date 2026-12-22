@@ -1183,6 +1183,7 @@ async def list_tools():
                         "enum": list(RECEIVED_DOCUMENT_TYPES),
                         "description": "Tipo: expense (default), passive_credit_note (NDC ricevuta), passive_delivery_note, self_invoice"
                     },
+                    "invoice_number": {"type": "string", "minLength": 1, "description": "Numero della fattura del fornitore, registrato così com'è (opzionale)"},
                     "date": {"type": "string", "description": "Data documento YYYY-MM-DD (default: oggi)"},
                     "amount_net": {"type": "number", "description": "Importo netto"},
                     "amount_vat": {"type": "number", "description": "Importo IVA"},
@@ -2004,7 +2005,7 @@ async def call_tool(name: str, arguments: dict) -> list[TextContent]:
                 if query and query.lower() not in f"{supplier_name} {desc}".lower():
                     continue
                 entry = {
-                    "id": d.get("id"), "number": d.get("number"),
+                    "id": d.get("id"), "number": d.get("invoice_number"),
                     "date": str(d.get("date", "")), "supplier": supplier_name,
                     "description": desc[:80], "total": _gross_of(d),
                     **_payment_summary(d),
@@ -2496,6 +2497,10 @@ async def call_tool(name: str, arguments: dict) -> list[TextContent]:
             if not (isinstance(arguments.get("supplier_name"), str)
                     and arguments["supplier_name"].strip()):
                 return _error("supplier_name non valido: serve una stringa non vuota.")
+            invoice_number = arguments.get("invoice_number")
+            if invoice_number is not None and not (isinstance(invoice_number, str)
+                                                   and invoice_number.strip()):
+                return _error("invoice_number non valido: serve una stringa non vuota.")
             amount_net = arguments.get("amount_net")
             amount_vat = arguments.get("amount_vat")
             amount_vat = 0 if amount_vat is None else amount_vat
@@ -2550,6 +2555,8 @@ async def call_tool(name: str, arguments: dict) -> list[TextContent]:
                 # request body and FIC computes it from the two amounts above
                 "payments_list": [payment],
             }
+            if invoice_number is not None:
+                body_data["invoice_number"] = invoice_number
             if arguments.get("category"):
                 body_data["category"] = arguments["category"]
             if arguments.get("description"):
@@ -2566,6 +2573,7 @@ async def call_tool(name: str, arguments: dict) -> list[TextContent]:
                 "success": True,
                 "id": d.get("id"),
                 "type": d.get("type"),
+                "number": d.get("invoice_number"),
                 "supplier": d.get("entity", {}).get("name") if d.get("entity") else arguments["supplier_name"],
                 "date": str(d.get("date", "")),
                 "amount_gross": _gross_of(d),

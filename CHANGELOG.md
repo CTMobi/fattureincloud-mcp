@@ -6,7 +6,7 @@ First automated release. It also ships the changes of v2.1.0, which was never pu
 
 - NEW: automatic releases. Every merge to `main-ctmobi` that changes the version publishes a GitHub Release with `fattureincloud-X.Y.Z.mcpb`. The PR title (Conventional Commits) sets the level, `scripts/bump.sh` writes the version, and the required checks `version` and `ci` enforce both.
 - NEW: new-version notice. At startup and then in long sessions, at most once a day while the cache is enabled, the server reads the latest GitHub Release (5 s timeout, in the background) and, when it is newer, says so in the startup `instructions` and in an `aggiornamento` field of `get_company_info`. Only a plain `vX.Y.Z` tag is trusted and the link is built locally. Opt out with the "New version notice" setting or `FIC_UPDATE_CHECK=0`.
-- CHANGE: the bundle uses the MCPB `uv` server type (manifest 0.4) with `uv.lock`: Claude Desktop installs the dependencies on the user's machine, so one bundle works on every platform instead of carrying the build machine's native wheels.
+- CHANGE: the bundle uses the MCPB `uv` server type (manifest 0.4) with `uv.lock`: Claude Desktop installs the dependencies on the user's machine, so one bundle works on every platform instead of carrying the build machine's native wheels. It needs Claude Desktop 19 or later (`compatibility.claude_desktop`).
 
 ## v2.1.0
 

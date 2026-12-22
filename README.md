@@ -51,7 +51,7 @@ MCP server that connects Claude (Desktop, Code, or any MCP client) to **FattureI
 2. Drag the `.mcpb` file onto Claude Desktop, or use **Settings → Extensions → Install from file**.
 3. When prompted, fill in your FattureInCloud API token, company ID, and (optional) sender email.
 
-That's it — no Python setup, no virtualenv: Claude Desktop installs the dependencies from the bundled `uv.lock` on first start.
+That's it — no Python setup, no virtualenv: Claude Desktop installs the dependencies from the bundled `uv.lock` on first start. It needs Claude Desktop 19 or later.
 
 **Updates.** An installed bundle does not update itself. When a newer release exists, the server says so: `get_company_info` returns an `aggiornamento` field with the new version and its link, and Claude is told at startup. To update, download the new `.mcpb` and install it over the old one; your settings are kept. Turn the check off with the "New version notice" setting (or `FIC_UPDATE_CHECK=0`).
 

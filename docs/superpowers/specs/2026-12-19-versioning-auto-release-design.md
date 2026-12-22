@@ -165,7 +165,7 @@ Permessi: `contents: write` e basta.
 - Il bundle contiene `pyproject.toml` e non contiene `lib/`. Va quindi tolta l'esclusione di `pyproject.toml` da `.mcpbignore`.
 - `build.sh` non installa più dipendenze, quindi la logica di `BUILD_PYTHON` sparisce. Restano il controllo di `mcpb` e `mcpb pack`.
 - `validate.sh` oggi importa il `server.py` impacchettato con `lib/`. Deve importarlo dopo un `uv sync`/`uv run` sul contenuto estratto, per verificare le stesse cose.
-- `compatibility.claude_desktop`: va alzato alla prima versione che supporta il manifest `0.4`/`uv`. Non l'ho trovata documentata e va verificata.
+- `compatibility.claude_desktop`: `>=19.0.0`. La prima versione che supporta il manifest `0.4`/`uv` non è documentata; il supporto è verificato nel codice della 19.39161.7 per Linux. `runtimes.python` non serve: l'app lo legge solo per i bundle di tipo `python`.
 - `requirements.txt` resta per i comandi di test documentati in `CLAUDE.md`. Le versioni pinnate devono coincidere con quelle di `pyproject.toml`, e il check della PR lo verifica.
 
 *Decisione mia:* `uv.lock` va committato e incluso nel bundle. `uv run` lo rispetta, quindi ogni utente installa le stesse versioni testate in CI. Il check della PR esegue `uv lock --check`. `bump.sh` rigenera il lock, perché la versione del progetto vi compare.

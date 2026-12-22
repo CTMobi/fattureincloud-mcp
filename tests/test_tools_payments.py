@@ -4498,6 +4498,15 @@ def test_create_received_document_sends_the_invoice_number_untouched(server_modu
     assert body["invoice_number"] == number
 
 
+def test_create_received_document_strips_the_invoice_number_edges_only(server_module):
+    """Numbers pasted from a PDF carry edge spaces, which break comparisons."""
+    _, create = _create_received(
+        server_module, _created_with_number("FT 12 / A"), invoice_number=" FT 12 / A\n")
+
+    body = create.call_args.kwargs["create_received_document_request"]["data"]
+    assert body["invoice_number"] == "FT 12 / A"
+
+
 def test_create_received_document_reports_the_stored_invoice_number(server_module):
     """Read back, not echoed: the stored number differs from the one sent."""
     payload, _ = _create_received(

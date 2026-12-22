@@ -1184,7 +1184,7 @@ async def list_tools():
                         "enum": list(RECEIVED_DOCUMENT_TYPES),
                         "description": "Tipo: expense (default), passive_credit_note (NDC ricevuta), passive_delivery_note, self_invoice"
                     },
-                    "invoice_number": {"type": "string", "minLength": 1, "description": "Numero della fattura del fornitore, registrato così com'è (opzionale)"},
+                    "invoice_number": {"type": "string", "minLength": 1, "description": "Numero della fattura del fornitore, registrato così com'è salvo gli spazi ai bordi (opzionale)"},
                     "date": {"type": "string", "description": "Data documento YYYY-MM-DD (default: oggi)"},
                     "amount_net": {"type": "number", "description": "Importo netto"},
                     "amount_vat": {"type": "number", "description": "Importo IVA"},
@@ -2504,9 +2504,10 @@ async def call_tool(name: str, arguments: dict) -> list[TextContent]:
                     and arguments["supplier_name"].strip()):
                 return _error("supplier_name non valido: serve una stringa non vuota.")
             invoice_number = arguments.get("invoice_number")
-            if invoice_number is not None and not (isinstance(invoice_number, str)
-                                                   and invoice_number.strip()):
-                return _error("invoice_number non valido: serve una stringa non vuota.")
+            if invoice_number is not None:
+                if not (isinstance(invoice_number, str) and invoice_number.strip()):
+                    return _error("invoice_number non valido: serve una stringa non vuota.")
+                invoice_number = invoice_number.strip()
             amount_net = arguments.get("amount_net")
             amount_vat = arguments.get("amount_vat")
             amount_vat = 0 if amount_vat is None else amount_vat

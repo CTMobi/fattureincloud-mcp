@@ -54,3 +54,8 @@ ctmobi-fattureincloud-mcp = "server:run"
 
 [tool.setuptools]
 py-modules = ["server", "cache", "update_check"]
+
+# uv run installs only the dependencies: the server runs from server.py, so
+# building the project on the user's machine would be useless and could fail.
+[tool.uv]
+package = false

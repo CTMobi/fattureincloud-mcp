@@ -108,7 +108,7 @@ jobs:
           VERSION: ${{ needs.prepare.outputs.version }}
         run: |
           uv lock --check
-          uv run --no-project --with-requirements requirements.txt --with pytest pytest -q tests/
+          uv run --frozen --with pytest pytest -q tests/
           ./scripts/build.sh
           ./scripts/validate.sh
           cp dist/fattureincloud.mcpb "fattureincloud-$VERSION.mcpb"

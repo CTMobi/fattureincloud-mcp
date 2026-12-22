@@ -9,11 +9,11 @@ MCP server (stdio) exposing the FattureInCloud (FIC) API v2 as tools. CTMobi for
 No venv is committed; run everything through `uv`:
 
 ```bash
-uv run --no-project --with-requirements requirements.txt --with pytest pytest -q tests/
-uv run --no-project --with-requirements requirements.txt --with pytest pytest -q tests/test_tools_payments.py -k "installment"
+uv run --frozen --with pytest pytest -q tests/
+uv run --frozen --with pytest pytest -q tests/test_tools_payments.py -k "installment"
 ```
 
-- Tests are mock-only (no real FIC calls) and must stay green before any PR.
+- Tests are mock-only (no real FIC calls) and must stay green before any PR. `--frozen` runs them on the versions pinned in `uv.lock`, the ones the bundle installs.
 - `./scripts/build.sh` builds `dist/fattureincloud.mcpb`. It needs the `mcpb` CLI from npm.
 - The bundle uses the MCPB `uv` server type: Claude Desktop installs the dependencies from `pyproject.toml` + `uv.lock` on the user's machine, so one bundle serves every platform. Commit `uv.lock`; CI runs `uv lock --check`.
 - Run `./scripts/validate.sh` after `build.sh` whenever tools or versions change.

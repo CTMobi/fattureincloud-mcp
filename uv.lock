@@ -251,7 +251,7 @@ wheels = [
 [[package]]
 name = "ctmobi-fattureincloud-mcp"
 version = "2.2.0"
-source = { editable = "." }
+source = { virtual = "." }
 dependencies = [
     { name = "fattureincloud-python-sdk" },
     { name = "mcp" },

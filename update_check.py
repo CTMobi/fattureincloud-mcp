@@ -81,7 +81,7 @@ def _refresh() -> None:
 def start_background_refresh() -> None:
     global _thread
     if not enabled() or cached_latest():
-        return  # a fresh (< 24 h) cached answer: at most one call a day
+        return  # a fresh (< 24 h) cached answer; no cache or a failed call retries at next startup
     _thread = threading.Thread(target=_refresh, name="update-check", daemon=True)
     _thread.start()
 

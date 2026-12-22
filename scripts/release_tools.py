@@ -1,18 +1,16 @@
 #!/usr/bin/env python3
-"""
-Version rules of the release automation.
+"""Version rules of the release automation."""
 
-The PR title (Conventional Commits) sets the release level; the version a PR
-must carry is always bump(base), where base is the version in pyproject.toml
-at the tip of main-ctmobi. Stdlib only: it runs in CI before any install.
-
-    release_tools.py [--root DIR] current
-    release_tools.py [--root DIR] bump {patch,minor,major} --base-ref REF
-    release_tools.py [--root DIR] check-pr --title TITLE --base-ref REF
-    release_tools.py [--root DIR] needs-release --before SHA
-    release_tools.py [--root DIR] notes VERSION
-    release_tools.py [--root DIR] verify-bundle BUNDLE --ref SHA [--out FILE]
-"""
+# The PR title (Conventional Commits) sets the release level; the version a PR
+# must carry is always bump(base), where base is the version in pyproject.toml
+# at the tip of main-ctmobi. Stdlib only: it runs in CI before any install.
+#
+#     release_tools.py [--root DIR] current
+#     release_tools.py [--root DIR] bump {patch,minor,major} --base-ref REF
+#     release_tools.py [--root DIR] check-pr --title TITLE --base-ref REF
+#     release_tools.py [--root DIR] needs-release --before SHA
+#     release_tools.py [--root DIR] notes VERSION
+#     release_tools.py [--root DIR] verify-bundle BUNDLE --ref SHA [--out FILE]
 
 from __future__ import annotations
 
@@ -214,12 +212,9 @@ def _entry_error(root: Path, ref: str, z: zipfile.ZipFile, info: zipfile.ZipInfo
 
 
 def verify_bundle(root: Path, bundle: Path, ref: str) -> list[str]:
-    """
-    Every file in the bundle must be byte-identical to the repo at `ref`.
-
-    The bundle is built in a job that runs third-party packages; this check
-    runs where the release is published, so a tampered build cannot ship.
-    """
+    """Every file in the bundle must be byte-identical to the repo at `ref`."""
+    # The bundle is built in a job that runs third-party packages; this check
+    # runs where the release is published, so a tampered build cannot ship.
     errors = []
     with zipfile.ZipFile(bundle) as z:
         infos = _file_entries(z)
@@ -244,12 +239,9 @@ def _blob(root: Path, ref: str, name: str) -> bytes | None:
 
 
 def rebuild_bundle(root: Path, names: list[str], ref: str, out: Path) -> None:
-    """
-    A clean zip of the repo files at `ref`: what gets published.
-
-    Even a verified archive could hide a second reading (extra local headers,
-    data between entries); publishing a rebuild leaves nothing of it.
-    """
+    """A clean zip of the repo files at `ref`: what gets published."""
+    # Even a verified archive could hide a second reading (extra local headers,
+    # data between entries); publishing a rebuild leaves nothing of it.
     with zipfile.ZipFile(out, "w", compression=zipfile.ZIP_DEFLATED) as z:
         for name in sorted(names):
             data = _blob(root, ref, name)
@@ -333,7 +325,7 @@ def _cmd_verify_bundle(a: argparse.Namespace) -> int:
 
 
 def _parser() -> argparse.ArgumentParser:
-    p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    p = argparse.ArgumentParser(description=__doc__)
     p.add_argument("--root", type=Path, default=Path(__file__).resolve().parent.parent)
     sub = p.add_subparsers(dest="cmd", required=True)
     sub.add_parser("current").set_defaults(run=_cmd_current)

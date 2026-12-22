@@ -1,11 +1,9 @@
-"""
-Tells the user when a newer release of this server is published.
+"""Tells the user when a newer release of this server is published."""
 
-GitHub's answer is untrusted: only `tag_name` is read, and only when it is a
-plain vX.Y.Z; the URL shown to the user is built here. Nothing waits on the
-network: callers get the last known value, a daemon thread refreshes it. Never
-writes to stdout (the MCP stdio channel). Opt out with FIC_UPDATE_CHECK=0.
-"""
+# GitHub's answer is untrusted: only `tag_name` is read, and only when it is a
+# plain vX.Y.Z; the URL shown to the user is built here. Nothing waits on the
+# network: callers get the last known value, a daemon thread refreshes it. Never
+# writes to stdout (the MCP stdio channel). Opt out with FIC_UPDATE_CHECK=0.
 
 from __future__ import annotations
 

@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
-"""Version rules of the release automation.
+"""
+Version rules of the release automation.
 
 The PR title (Conventional Commits) sets the release level; the version a PR
 must carry is always bump(base), where base is the version in pyproject.toml
@@ -177,45 +178,56 @@ def check_pr(root: Path, title: str, base_version: str, tags: set[str]) -> list[
                 f"run ./scripts/bump.sh {level}"
             )
     if level is not None:
-        if f"v{expected}" in tags:
-            errors.append(f"tag v{expected} already exists")
-        try:
-            changelog_section((root / "CHANGELOG.md").read_text(), expected)
-        except ValueError as e:
-            errors.append(str(e))
+        errors += _release_errors(root, expected, tags)
+    return errors
+
+
+def _release_errors(root: Path, version: str, tags: set[str]) -> list[str]:
+    errors = [f"tag v{version} already exists"] if f"v{version}" in tags else []
+    try:
+        changelog_section((root / "CHANGELOG.md").read_text(), version)
+    except ValueError as e:
+        errors.append(str(e))
     return errors
 
 
 REQUIRED_IN_BUNDLE = ("server.py", "cache.py", "update_check.py", "manifest.json", "pyproject.toml", "uv.lock")
 
 
+def _file_entries(z: zipfile.ZipFile) -> list[zipfile.ZipInfo]:
+    return [i for i in z.infolist() if not i.is_dir()]
+
+
+def _entry_error(root: Path, ref: str, z: zipfile.ZipFile, info: zipfile.ZipInfo) -> str | None:
+    name = info.filename
+    ftype = stat.S_IFMT(info.external_attr >> 16)  # 0 when only permissions are set
+    if ftype and ftype != stat.S_IFREG:
+        return f"{name} is not a regular file in the bundle"
+    if name.startswith("/") or "\\" in name or ".." in Path(name).parts:
+        return f"unsafe path in the bundle: {name}"
+    expected = _blob(root, ref, name)
+    if expected is None:
+        return f"{name} is not a file of the repo at {ref}"
+    if z.read(info) != expected:
+        return f"{name} differs from the repo at {ref}"
+    return None
+
+
 def verify_bundle(root: Path, bundle: Path, ref: str) -> list[str]:
-    """Every file in the bundle must be byte-identical to the repo at `ref`.
+    """
+    Every file in the bundle must be byte-identical to the repo at `ref`.
 
     The bundle is built in a job that runs third-party packages; this check
     runs where the release is published, so a tampered build cannot ship.
     """
     errors = []
     with zipfile.ZipFile(bundle) as z:
-        infos = [i for i in z.infolist() if not i.is_dir()]
+        infos = _file_entries(z)
         names = [i.filename for i in infos]
         dupes = sorted({n for n in names if names.count(n) > 1})
         if dupes:
             errors.append(f"duplicate entries in the bundle: {dupes}")
-        for info in infos:
-            name = info.filename
-            ftype = stat.S_IFMT(info.external_attr >> 16)  # 0 when only permissions are set
-            if ftype and ftype != stat.S_IFREG:
-                errors.append(f"{name} is not a regular file in the bundle")
-                continue
-            if name.startswith("/") or "\\" in name or ".." in Path(name).parts:
-                errors.append(f"unsafe path in the bundle: {name}")
-                continue
-            expected = _blob(root, ref, name)
-            if expected is None:
-                errors.append(f"{name} is not a file of the repo at {ref}")
-            elif z.read(info) != expected:
-                errors.append(f"{name} differs from the repo at {ref}")
+        errors.extend(filter(None, (_entry_error(root, ref, z, i) for i in infos)))
     for name in REQUIRED_IN_BUNDLE:
         if name not in names and (root / name).exists():
             errors.append(f"{name} is missing from the bundle")
@@ -232,7 +244,8 @@ def _blob(root: Path, ref: str, name: str) -> bytes | None:
 
 
 def rebuild_bundle(root: Path, names: list[str], ref: str, out: Path) -> None:
-    """A clean zip of the repo files at `ref`: what gets published.
+    """
+    A clean zip of the repo files at `ref`: what gets published.
 
     Even a verified archive could hide a second reading (extra local headers,
     data between entries); publishing a rebuild leaves nothing of it.
@@ -258,76 +271,101 @@ def _version_at(root: Path, ref: str) -> str:
     return _one(PYPROJECT_RE, _git(root, "show", f"{ref}:pyproject.toml"), f"{ref}:pyproject.toml")
 
 
-def main(argv: list[str] | None = None) -> int:
+def _agreed_version(root: Path) -> str:
+    versions = read_versions(root)
+    if len(set(versions.values())) != 1:
+        raise ValueError(f"version points disagree: {versions}")
+    return versions["pyproject"]
+
+
+def _cmd_current(a: argparse.Namespace) -> int:
+    print(_agreed_version(a.root))
+    return 0
+
+
+def _cmd_bump(a: argparse.Namespace) -> int:
+    _agreed_version(a.root)
+    new = bump_version(_version_at(a.root, a.base_ref), a.level)
+    write_version(a.root, new)
+    print(new)
+    return 0
+
+
+def _cmd_check_pr(a: argparse.Namespace) -> int:
+    tags = set(_git(a.root, "tag", "-l", "v*").split())
+    errors = check_pr(a.root, a.title, _version_at(a.root, a.base_ref), tags)
+    for e in errors:
+        print(f"::error::{e}" if "GITHUB_ACTIONS" in os.environ else e, file=sys.stderr)
+    if errors:
+        return 1
+    print("version check OK")
+    return 0
+
+
+def _cmd_needs_release(a: argparse.Namespace) -> int:
+    now = read_versions(a.root)["pyproject"]
+    try:
+        before = _version_at(a.root, a.before)
+    except subprocess.CalledProcessError:
+        before = None  # first push or unknown 'before': release if valid
+    if now != before:
+        print(now)
+    return 0
+
+
+def _cmd_notes(a: argparse.Namespace) -> int:
+    print(changelog_section((a.root / "CHANGELOG.md").read_text(), a.version))
+    return 0
+
+
+def _cmd_verify_bundle(a: argparse.Namespace) -> int:
+    errors = verify_bundle(a.root, a.bundle, a.ref)
+    for e in errors:
+        print(e, file=sys.stderr)
+    if errors:
+        return 1
+    if a.out:
+        with zipfile.ZipFile(a.bundle) as z:
+            names = [i.filename for i in _file_entries(z)]
+        rebuild_bundle(a.root, names, a.ref, a.out)
+    print("bundle matches the repo")
+    return 0
+
+
+def _parser() -> argparse.ArgumentParser:
     p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     p.add_argument("--root", type=Path, default=Path(__file__).resolve().parent.parent)
     sub = p.add_subparsers(dest="cmd", required=True)
-    sub.add_parser("current")
+    sub.add_parser("current").set_defaults(run=_cmd_current)
     b = sub.add_parser("bump")
     b.add_argument("level", choices=["patch", "minor", "major"])
     b.add_argument("--base-ref", required=True)
+    b.set_defaults(run=_cmd_bump)
     c = sub.add_parser("check-pr")
     c.add_argument("--title", required=True)
     c.add_argument("--base-ref", required=True)
+    c.set_defaults(run=_cmd_check_pr)
     n = sub.add_parser("needs-release")
     n.add_argument("--before", required=True)
+    n.set_defaults(run=_cmd_needs_release)
     t = sub.add_parser("notes")
     t.add_argument("version")
+    t.set_defaults(run=_cmd_notes)
     v = sub.add_parser("verify-bundle")
     v.add_argument("bundle", type=Path)
     v.add_argument("--ref", required=True)
     v.add_argument("--out", type=Path, help="write a clean rebuild of the verified bundle here")
-    a = p.parse_args(argv)
-    root = a.root
+    v.set_defaults(run=_cmd_verify_bundle)
+    return p
 
+
+def main(argv: list[str] | None = None) -> int:
+    a = _parser().parse_args(argv)
     try:
-        if a.cmd == "current":
-            versions = read_versions(root)
-            if len(set(versions.values())) != 1:
-                print(f"version points disagree: {versions}", file=sys.stderr)
-                return 1
-            print(versions["pyproject"])
-        elif a.cmd == "bump":
-            versions = read_versions(root)
-            if len(set(versions.values())) != 1:
-                print(f"version points disagree before the bump: {versions}", file=sys.stderr)
-                return 1
-            new = bump_version(_version_at(root, a.base_ref), a.level)
-            write_version(root, new)
-            print(new)
-        elif a.cmd == "check-pr":
-            tags = set(_git(root, "tag", "-l", "v*").split())
-            errors = check_pr(root, a.title, _version_at(root, a.base_ref), tags)
-            for e in errors:
-                print(f"::error::{e}" if "GITHUB_ACTIONS" in os.environ else e, file=sys.stderr)
-            if errors:
-                return 1
-            print("version check OK")
-        elif a.cmd == "needs-release":
-            now = read_versions(root)["pyproject"]
-            try:
-                before = _version_at(root, a.before)
-            except subprocess.CalledProcessError:
-                before = None  # first push or unknown 'before': release if valid
-            if now != before:
-                print(now)
-        elif a.cmd == "notes":
-            print(changelog_section((root / "CHANGELOG.md").read_text(), a.version))
-        elif a.cmd == "verify-bundle":
-            errors = verify_bundle(root, a.bundle, a.ref)
-            for e in errors:
-                print(e, file=sys.stderr)
-            if errors:
-                return 1
-            if a.out:
-                with zipfile.ZipFile(a.bundle) as z:
-                    names = [i.filename for i in z.infolist() if not i.is_dir()]
-                rebuild_bundle(root, names, a.ref, a.out)
-            print("bundle matches the repo")
+        return a.run(a)
     except (ValueError, KeyError, subprocess.CalledProcessError, zipfile.BadZipFile) as e:
         print(f"error: {e}", file=sys.stderr)
         return 1
-    return 0
 
 
 if __name__ == "__main__":

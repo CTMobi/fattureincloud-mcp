@@ -1,4 +1,5 @@
-"""Tells the user when a newer release of this server is published.
+"""
+Tells the user when a newer release of this server is published.
 
 GitHub's answer is untrusted: only `tag_name` is read, and only when it is a
 plain vX.Y.Z; the URL shown to the user is built here. Nothing waits on the

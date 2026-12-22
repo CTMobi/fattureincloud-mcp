@@ -44,8 +44,13 @@ docs/
 .codacy.yml
 CLAUDE.md
 AUDIT_REPORT.md
-pyproject.toml
 requirements.txt
+
+# The uv runtime installs dependencies from pyproject.toml + uv.lock on the
+# user's machine: neither a prebuilt lib/ nor a local venv belongs in the bundle.
+lib/
+.superpowers/
+.claude/
 icon-original.png
 
 # server.json is metadata for the MCP Registry (modelcontextprotocol.io),

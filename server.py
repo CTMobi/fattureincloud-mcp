@@ -29,6 +29,7 @@ from mcp.server.stdio import stdio_server
 from mcp.types import Tool, TextContent, ToolAnnotations
 
 import cache
+import update_check
 
 
 def _ann(read_only=False, destructive=False, idempotent=False, open_world=True):
@@ -63,7 +64,7 @@ clients_api = ClientsApi(api_client)
 companies_api = CompaniesApi(api_client)
 info_api = InfoApi(api_client)
 
-app = Server("fattureincloud")
+app = Server("fattureincloud", version=update_check.__version__)
 
 
 def get_total_from_doc(d):
@@ -1345,6 +1346,10 @@ async def call_tool(name: str, arguments: dict) -> list[TextContent]:
             result = {"name": info.get("name"), "vat": info.get("vat_number"),
                       "email": info.get("email"), "address": info.get("address_street"),
                       "city": info.get("address_city"), "province": info.get("address_province")}
+            if update_check.enabled():
+                newer = update_check.notice(update_check.current_latest())
+                if newer:
+                    result["aggiornamento"] = newer
             return [TextContent(type="text", text=json.dumps(result, indent=2, ensure_ascii=False))]
 
         elif name == "create_client":
@@ -2654,9 +2659,22 @@ async def call_tool(name: str, arguments: dict) -> list[TextContent]:
         )
 
 
+def initialization_options():
+    """Startup never waits on the network: the notice uses the cached release only."""
+    if update_check.enabled():
+        newer = update_check.notice(update_check.cached_latest())
+        if newer:
+            app.instructions = update_check.instructions_text(newer)
+            print(f"fattureincloud-mcp: version {newer['versione_disponibile']} is available "
+                  f"(installed {newer['versione_installata']}): {newer['url']}", file=sys.stderr)
+    return app.create_initialization_options()
+
+
 async def main():
+    options = initialization_options()
+    update_check.start_background_refresh()
     async with stdio_server() as (read, write):
-        await app.run(read, write, app.create_initialization_options())
+        await app.run(read, write, options)
 
 
 def run():

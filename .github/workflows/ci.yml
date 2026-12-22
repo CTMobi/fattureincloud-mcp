@@ -1,0 +1,44 @@
+# Required check "ci": tests, lockfile, bundle build and validation.
+# Not triggered by "edited": a title change does not touch the code, and a job
+# skipped by a condition would count as passed.
+name: ci
+
+on:
+  pull_request:
+    types: [opened, synchronize, reopened]
+    branches: [main-ctmobi]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+
+jobs:
+  ci:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803  # v6
+        with:
+          fetch-depth: 0  # tests/test_branding.py reads git history
+          persist-credentials: false
+
+      - name: Install uv and mcpb
+        run: |
+          pipx install uv==0.12.8
+          npm install -g @anthropic-ai/mcpb@2.1.2
+
+      - name: uv.lock matches pyproject.toml
+        run: uv lock --check
+
+      - name: Tests
+        run: uv run --frozen --with pytest pytest -q tests/
+
+      - name: Build bundle
+        run: ./scripts/build.sh
+
+      - name: Validate bundle
+        env:
+          VALIDATE_STRICT: "1"
+        run: ./scripts/validate.sh

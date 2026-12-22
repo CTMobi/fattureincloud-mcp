@@ -1,9 +1,17 @@
 # Changelog
 
-## v2.2.0
+## v2.3.0
 
 - NEW: `create_received_document` takes an optional `invoice_number`, the supplier's own invoice number, sent as given. An empty or non-string value is refused before any write. The response reports `number` as FattureInCloud stored it, not as it was sent.
 - FIX: `list_received_documents` reports the supplier invoice number. It read `number`, which received documents do not have (the field is `invoice_number`), so every document was listed with `number: null`. The `query` filter now searches the number too, besides supplier and description.
+
+## v2.2.0
+
+First automated release. It also ships the changes of v2.1.0, which was never published: see [the v2.1.0 notes](https://github.com/CTMobi/fattureincloud-mcp/blob/v2.2.0/CHANGELOG.md#v210).
+
+- NEW: automatic releases. Every merge to `main-ctmobi` that changes the version publishes a GitHub Release with `fattureincloud-X.Y.Z.mcpb`. The PR title (Conventional Commits) sets the level, `scripts/bump.sh` writes the version, and the required checks `version` and `ci` enforce both.
+- NEW: new-version notice. At startup and then in long sessions, at most once a day while the cache is enabled, the server reads the latest GitHub Release (5 s timeout, in the background) and, when it is newer, says so in the startup `instructions` and in an `aggiornamento` field of `get_company_info`. Only a plain `vX.Y.Z` tag is trusted and the link is built locally. Opt out with the "New version notice" setting or `FIC_UPDATE_CHECK=0`.
+- CHANGE: the bundle uses the MCPB `uv` server type (manifest 0.4) with `uv.lock`: Claude Desktop installs the dependencies on the user's machine, so one bundle works on every platform instead of carrying the build machine's native wheels. It needs Claude Desktop 19 or later (`compatibility.claude_desktop`).
 
 ## v2.1.0
 

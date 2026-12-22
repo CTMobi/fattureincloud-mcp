@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "ctmobi-fattureincloud-mcp"
-version = "2.2.0"
+version = "2.3.0"
 description = "MCP Server for Fatture in Cloud API - Italian electronic invoicing with Claude AI"
 readme = "README.md"
 requires-python = ">=3.10"
@@ -53,4 +53,9 @@ fattureincloud-mcp = "server:run"
 ctmobi-fattureincloud-mcp = "server:run"
 
 [tool.setuptools]
-py-modules = ["server", "cache"]
+py-modules = ["server", "cache", "update_check"]
+
+# uv run installs only the dependencies: the server runs from server.py, so
+# building the project on the user's machine would be useless and could fail.
+[tool.uv]
+package = false

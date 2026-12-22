@@ -1,10 +1,10 @@
 {
-  "manifest_version": "0.3",
+  "manifest_version": "0.4",
   "name": "fattureincloud",
   "display_name": "FattureInCloud",
-  "version": "2.2.0",
+  "version": "2.3.0",
   "description": "Manage your FattureInCloud account from Claude: invoices, e-invoicing (SDI), clients, payments, cost / revenue centers, and supplier documents.",
-  "long_description": "FattureInCloud is the leading Italian SaaS for electronic invoicing. Italy mandates B2B/B2C e-invoicing through the Sistema di Interscambio (SDI) — this community-built MCP server brings AI-assisted billing to that compliance-driven workflow. Read and write operations are supported across invoices, credit notes, proformas, received documents, clients, and cost / revenue centers, plus a yearly financial dashboard. API calls go directly from the user's machine to FattureInCloud's API; no data is routed through third-party servers. This is an unofficial integration. Not affiliated with, endorsed by, or sponsored by TeamSystem S.p.A., owner of the FattureInCloud trademark.",
+  "long_description": "FattureInCloud is the leading Italian SaaS for electronic invoicing. Italy mandates B2B/B2C e-invoicing through the Sistema di Interscambio (SDI) — this community-built MCP server brings AI-assisted billing to that compliance-driven workflow. Read and write operations are supported across invoices, credit notes, proformas, received documents, clients, and cost / revenue centers, plus a yearly financial dashboard. API calls go directly from the user's machine to FattureInCloud's API. The only other network calls are a check of the latest GitHub release of this extension, which sends no account data and can be turned off, and the one-time download of its Python dependencies from PyPI at install. This is an unofficial integration. Not affiliated with, endorsed by, or sponsored by TeamSystem S.p.A., owner of the FattureInCloud trademark.",
   "author": {
     "name": "CTMobi s.r.l.",
     "email": "info@ctmobi.it",
@@ -31,16 +31,22 @@
   ],
 
   "server": {
-    "type": "python",
+    "type": "uv",
     "entry_point": "server.py",
     "mcp_config": {
-      "command": "python3",
-      "args": ["${__dirname}/server.py"],
+      "command": "uv",
+      "args": [
+        "run",
+        "--frozen",
+        "--directory",
+        "${__dirname}",
+        "server.py"
+      ],
       "env": {
-        "PYTHONPATH": "${__dirname}/lib",
         "FIC_ACCESS_TOKEN": "${user_config.api_token}",
         "FIC_COMPANY_ID": "${user_config.company_id}",
-        "FIC_SENDER_EMAIL": "${user_config.sender_email}"
+        "FIC_SENDER_EMAIL": "${user_config.sender_email}",
+        "FIC_UPDATE_CHECK": "${user_config.update_check}"
       }
     }
   },
@@ -63,6 +69,13 @@
       "type": "string",
       "title": "Sender Email (optional)",
       "description": "Mailbox used as sender by the send_email tool when sending courtesy copies of invoices. Leave empty if you don't plan to use send_email.",
+      "required": false
+    },
+    "update_check": {
+      "type": "boolean",
+      "title": "New version notice",
+      "description": "At most once a day while the local cache is enabled, ask GitHub for the latest release of this extension and tell you when a newer one is available. The request carries no account data.",
+      "default": true,
       "required": false
     }
   },
@@ -97,9 +110,6 @@
 
   "compatibility": {
     "platforms": ["darwin", "linux", "win32"],
-    "claude_desktop": ">=0.7.0",
-    "runtimes": {
-      "python": ">=3.10"
-    }
+    "claude_desktop": ">=19.0.0"
   }
 }

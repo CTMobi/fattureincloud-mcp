@@ -4477,3 +4477,93 @@ def test_resolve_payment_account_refetch_of_empty_registry_says_empty(server_mod
                       return_value=_accounts_response([])):
         account, error = server.resolve_payment_account(999)
     assert account is None and "vuota" in error
+
+
+# --------------------------------------------------------------------------
+# supplier invoice number (issue #17)
+# --------------------------------------------------------------------------
+
+def _created_with_number(number):
+    created = _created_received([_rate(13.12, "2025-12-14")])
+    created.data.to_dict.return_value["invoice_number"] = number
+    return created
+
+
+@pytest.mark.parametrize("number", ["06-00501811", "2026/3466/T"])
+def test_create_received_document_keeps_the_invoice_number_content(server_module, number):
+    _, create = _create_received(
+        server_module, _created_with_number(number), invoice_number=number)
+
+    body = create.call_args.kwargs["create_received_document_request"]["data"]
+    assert body["invoice_number"] == number
+
+
+def test_create_received_document_strips_the_invoice_number_edges_only(server_module):
+    """Numbers pasted from a PDF carry edge spaces, which break comparisons."""
+    _, create = _create_received(
+        server_module, _created_with_number("FT 12 / A"), invoice_number=" FT 12 / A\n")
+
+    body = create.call_args.kwargs["create_received_document_request"]["data"]
+    assert body["invoice_number"] == "FT 12 / A"
+
+
+def test_create_received_document_reports_the_stored_invoice_number(server_module):
+    """Read back, not echoed: the stored number differs from the one sent."""
+    payload, _ = _create_received(
+        server_module, _created_with_number("STORED-1"), invoice_number="SENT-1")
+
+    assert payload["number"] == "STORED-1"
+
+
+@pytest.mark.parametrize("arguments", [{}, {"invoice_number": None}])
+def test_create_received_document_without_invoice_number_omits_the_key(server_module, arguments):
+    _, create = _create_received(server_module, _created_with_number(""), **arguments)
+
+    assert create.called
+    assert "invoice_number" not in create.call_args.kwargs["create_received_document_request"]["data"]
+
+
+@pytest.mark.parametrize("number", ["", "   ", 3466, True, ["2026/1"]])
+def test_create_received_document_refuses_an_invalid_invoice_number(server_module, number):
+    payload, create = _create_received(
+        server_module, _created_with_number(""), invoice_number=number)
+
+    assert not create.called
+    assert payload["success"] is False
+    assert "invoice_number" in payload["error"]
+
+
+def test_create_received_document_declares_invoice_number(server_module):
+    tools = {t.name: t for t in _run(server_module.list_tools())}
+    schema = tools["create_received_document"].inputSchema
+
+    assert schema["properties"]["invoice_number"]["type"] == "string"
+    assert "invoice_number" not in schema["required"]
+
+
+def test_list_received_documents_reports_the_invoice_number(server_module):
+    """The payload goes through the SDK model, which has no `number` field."""
+    doc = MagicMock()
+    doc.to_dict.return_value = _sdk_received(_received_doc([]))
+    listed = MagicMock(); listed.data = [doc]; listed.last_page = 1
+    with patch.object(server_module.received_api, "list_received_documents", return_value=listed):
+        result = _run(server_module.call_tool("list_received_documents", {"year": 2026}))
+
+    assert json.loads(result[0].text)["documents"][0]["number"] == "2026/123"
+
+
+@pytest.mark.parametrize("query, ids", [
+    ("2026/3466", [1]), ("2026/3466/t", [1]), ("supplier", [1, 2]), ("none", []),
+])
+def test_list_received_documents_query_matches_the_invoice_number(server_module, query, ids):
+    """Document 2 has no number: a null must not match the text "none"."""
+    docs = []
+    for doc_id, number in ((1, "2026/3466/T"), (2, None)):
+        payload = dict(_received_doc([], doc_id=doc_id), invoice_number=number)
+        docs.append(MagicMock(**{"to_dict.return_value": payload}))
+    listed = MagicMock(); listed.data = docs; listed.last_page = 1
+    with patch.object(server_module.received_api, "list_received_documents", return_value=listed):
+        result = _run(server_module.call_tool(
+            "list_received_documents", {"year": 2026, "query": query}))
+
+    assert [d["id"] for d in json.loads(result[0].text)["documents"]] == ids

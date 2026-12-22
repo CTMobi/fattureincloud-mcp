@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "ctmobi-fattureincloud-mcp"
-version = "2.2.0"
+version = "2.3.0"
 description = "MCP Server for Fatture in Cloud API - Italian electronic invoicing with Claude AI"
 readme = "README.md"
 requires-python = ">=3.10"

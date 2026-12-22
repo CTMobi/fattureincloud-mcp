@@ -1,5 +1,10 @@
 # Changelog
 
+## v2.3.0
+
+- NEW: `create_received_document` takes an optional `invoice_number`, the supplier's own invoice number, sent as given except for leading and trailing whitespace. An empty or non-string value is refused before any write. The response reports `number` as FattureInCloud stored it, not as it was sent.
+- FIX: `list_received_documents` reports the supplier invoice number. It read `number`, which received documents do not have (the field is `invoice_number`), so every document was listed with `number: null`. The `query` filter now searches the number too, besides supplier and description.
+
 ## v2.2.0
 
 First automated release. It also ships the changes of v2.1.0, which was never published: see [the v2.1.0 notes](https://github.com/CTMobi/fattureincloud-mcp/blob/v2.2.0/CHANGELOG.md#v210).

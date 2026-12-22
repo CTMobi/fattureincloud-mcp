@@ -2,7 +2,7 @@
   "manifest_version": "0.4",
   "name": "fattureincloud",
   "display_name": "FattureInCloud",
-  "version": "2.2.0",
+  "version": "2.3.0",
   "description": "Manage your FattureInCloud account from Claude: invoices, e-invoicing (SDI), clients, payments, cost / revenue centers, and supplier documents.",
   "long_description": "FattureInCloud is the leading Italian SaaS for electronic invoicing. Italy mandates B2B/B2C e-invoicing through the Sistema di Interscambio (SDI) — this community-built MCP server brings AI-assisted billing to that compliance-driven workflow. Read and write operations are supported across invoices, credit notes, proformas, received documents, clients, and cost / revenue centers, plus a yearly financial dashboard. API calls go directly from the user's machine to FattureInCloud's API. The only other network calls are a check of the latest GitHub release of this extension, which sends no account data and can be turned off, and the one-time download of its Python dependencies from PyPI at install. This is an unofficial integration. Not affiliated with, endorsed by, or sponsored by TeamSystem S.p.A., owner of the FattureInCloud trademark.",
   "author": {
@@ -103,7 +103,7 @@
     {"name": "check_numeration", "description": "Verify invoice numbering continuity for a given year. Reports gaps, unless the read was capped at 10 pages — then the answer is flagged partial and asserts nothing."},
     {"name": "list_cost_centers", "description": "List configured cost AND revenue centers (deduplicated union of the two FIC API endpoints, matching the 'Analisi centri c/r' view in FattureInCloud's UI). Validation on issued document mutations matches the input against revenue_centers only; validation on received document mutations matches against cost_centers only."},
     {"name": "get_received_document", "description": "Get full detail of a single received document by ID."},
-    {"name": "create_received_document", "description": "Create a received document (expense or received credit note) with supplier, amounts, optional category and description, and optional cost_center. Creates a single installment for net + VAT, due on the document date or due_date; with paid_date (and optionally payment_account) the installment is registered as already paid."},
+    {"name": "create_received_document", "description": "Create a received document (expense or received credit note) with supplier, amounts, optional supplier invoice number, category and description, and optional cost_center. Creates a single installment for net + VAT, due on the document date or due_date; with paid_date (and optionally payment_account) the installment is registered as already paid."},
     {"name": "list_payment_accounts", "description": "List the payment accounts configured in FattureInCloud (banks, cash, cards). Provides the ids and names accepted by set_payment."},
     {"name": "set_payment", "description": "Register or clear a payment on a document: an incasso on an issued document, a pagamento on a received one. Works on documents already sent to SDI. Documents with multiple installments require payment_index (0-based) or \"all\"."}
   ],

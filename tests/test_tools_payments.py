@@ -4541,3 +4541,20 @@ def test_list_received_documents_reports_the_invoice_number(server_module):
         result = _run(server_module.call_tool("list_received_documents", {"year": 2026}))
 
     assert json.loads(result[0].text)["documents"][0]["number"] == "2026/123"
+
+
+@pytest.mark.parametrize("query, ids", [
+    ("2026/3466", [1]), ("2026/3466/t", [1]), ("supplier", [1, 2]), ("none", []),
+])
+def test_list_received_documents_query_matches_the_invoice_number(server_module, query, ids):
+    """Document 2 has no number: a null must not match the text "none"."""
+    docs = []
+    for doc_id, number in ((1, "2026/3466/T"), (2, None)):
+        payload = dict(_received_doc([], doc_id=doc_id), invoice_number=number)
+        docs.append(MagicMock(**{"to_dict.return_value": payload}))
+    listed = MagicMock(); listed.data = docs; listed.last_page = 1
+    with patch.object(server_module.received_api, "list_received_documents", return_value=listed):
+        result = _run(server_module.call_tool(
+            "list_received_documents", {"year": 2026, "query": query}))
+
+    assert [d["id"] for d in json.loads(result[0].text)["documents"]] == ids

@@ -1077,7 +1077,7 @@ async def list_tools():
                         "enum": list(RECEIVED_DOCUMENT_TYPES),
                         "description": "Tipo: expense (default), passive_credit_note, passive_delivery_note, self_invoice"
                     },
-                    "query": {"type": "string", "description": "Filtro testuale (opzionale, applicato alla pagina richiesta)"},
+                    "query": {"type": "string", "description": "Filtro testuale su fornitore, descrizione e numero fattura (opzionale, applicato alla pagina richiesta)"},
                     "page": {"type": "integer", "description": "Pagina dei risultati (default 1, 100 documenti per pagina — vedi truncated nella risposta)"}
                 },
                 "required": ["year"]
@@ -2002,10 +2002,11 @@ async def call_tool(name: str, arguments: dict) -> list[TextContent]:
                 d = doc.to_dict()
                 supplier_name = d.get('entity', {}).get('name', '') if d.get('entity') else ''
                 desc = d.get('description', '') or ''
-                if query and query.lower() not in f"{supplier_name} {desc}".lower():
+                number = d.get("invoice_number")
+                if query and query.lower() not in f"{supplier_name} {desc} {number or ''}".lower():
                     continue
                 entry = {
-                    "id": d.get("id"), "number": d.get("invoice_number"),
+                    "id": d.get("id"), "number": number,
                     "date": str(d.get("date", "")), "supplier": supplier_name,
                     "description": desc[:80], "total": _gross_of(d),
                     **_payment_summary(d),

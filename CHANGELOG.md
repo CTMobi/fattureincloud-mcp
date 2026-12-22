@@ -3,7 +3,7 @@
 ## v2.2.0
 
 - NEW: `create_received_document` takes an optional `invoice_number`, the supplier's own invoice number, sent as given. An empty or non-string value is refused before any write. The response reports `number` as FattureInCloud stored it, not as it was sent.
-- FIX: `list_received_documents` reports the supplier invoice number. It read `number`, which received documents do not have (the field is `invoice_number`), so every document was listed with `number: null`.
+- FIX: `list_received_documents` reports the supplier invoice number. It read `number`, which received documents do not have (the field is `invoice_number`), so every document was listed with `number: null`. The `query` filter now searches the number too, besides supplier and description.
 
 ## v2.1.0
 

@@ -69,7 +69,7 @@ app = Server("fattureincloud")
 def get_total_from_doc(d):
     payments = d.get('payments_list', [])
     if payments:
-        return sum(p.get('amount', 0) for p in payments)
+        return sum(p.get('amount') or 0 for p in payments)
     items = d.get('items_list', [])
     return sum((i.get('qty', 0) * i.get('gross_price', 0)) for i in items)
 
@@ -157,33 +157,69 @@ def fetch_payment_accounts(*, company_id):
 
 def resolve_payment_account(value):
     """Resolve a `payment_account` argument (numeric id or account name)
-    against the cached account list. Returns (account, error_message)."""
+    against the cached account list. Returns (account, error_message).
+
+    A value that matches nothing is looked up once more in a freshly read
+    registry, so an account created after the last read is found without
+    waiting for the 24h cache to expire."""
+    empty = ("L'anagrafica conti (/info/payment_accounts) è vuota: nessun conto "
+             "a cui associare il pagamento.")
     accounts = fetch_payment_accounts(company_id=COMPANY_ID)
     if not accounts:
-        return None, ("L'anagrafica conti (/info/payment_accounts) è vuota: nessun conto "
-                      "a cui associare il pagamento.")
+        # never cached, so this read already came from the API: no refetch
+        return None, empty
+    account, error, retryable = _match_payment_account(accounts, value)
+    if retryable:
+        cache.invalidate("payment_accounts", COMPANY_ID)
+        accounts = fetch_payment_accounts(company_id=COMPANY_ID)
+        if not accounts:
+            return None, empty
+        account, error, _ = _match_payment_account(accounts, value)
+    return account, error
+
+
+def _match_payment_account(accounts, value):
+    """Match `value` (id or name) against `accounts`. Returns (account,
+    error_message, retryable): retryable is True only when a fresher registry
+    could hold the account, i.e. an id or a non-blank name that matches none;
+    an ambiguous or blank name would not resolve better there."""
     names = [a["name"] for a in accounts]
+    if _is_account_id(value):
+        return _match_account_id(accounts, int(value), names)
+    return _match_account_name(accounts, value, names)
 
-    is_id = (isinstance(value, int) and not isinstance(value, bool)) or (
-        isinstance(value, str) and value.strip().isascii() and value.strip().isdigit()
-    )
-    if is_id:
-        wanted = int(value)
-        for a in accounts:
-            if a["id"] == wanted:
-                return a, None
-        return None, f"payment_account con id {wanted} non esiste. Disponibili: {names}."
 
+def _is_account_id(value):
+    if isinstance(value, bool):
+        return False
+    if isinstance(value, int):
+        return True
+    text = value.strip() if isinstance(value, str) else ""
+    return text.isascii() and text.isdigit()
+
+
+def _match_account_id(accounts, wanted, names):
+    for a in accounts:
+        if a["id"] == wanted:
+            return a, None, False
+    return None, f"payment_account con id {wanted} non esiste. Disponibili: {names}.", True
+
+
+def _account_name(account):
+    return (account["name"] or "").lower()
+
+
+def _match_account_name(accounts, value, names):
     wanted = str(value).strip().lower()
-    exact = [a for a in accounts if (a["name"] or "").strip().lower() == wanted]
+    exact = [a for a in accounts if _account_name(a).strip() == wanted]
     if len(exact) == 1:
-        return exact[0], None
-    partial = [a for a in accounts if wanted and wanted in (a["name"] or "").lower()]
+        return exact[0], None, False
+    partial = [a for a in accounts if wanted and wanted in _account_name(a)]
     if len(partial) == 1:
-        return partial[0], None
+        return partial[0], None, False
     if len(partial) > 1:
-        return None, f"payment_account '{value}' ambiguo: {[a['name'] for a in partial]}."
-    return None, f"payment_account '{value}' non esiste. Disponibili: {names}."
+        return None, f"payment_account '{value}' ambiguo: {[a['name'] for a in partial]}.", False
+    return None, f"payment_account '{value}' non esiste. Disponibili: {names}.", bool(wanted)
 
 
 def _enum_value(value):
@@ -201,6 +237,39 @@ def _payment_status(p):
     if raw is None:
         return ""
     return str(raw).split(".")[-1].lower()
+
+
+# Documents whose installments are not a receivable or a payable: a quote, an
+# order or a delivery note is not collected, and a proforma becomes an invoice.
+_NOT_RECEIVABLE_TYPES = {
+    "proforma", "quote", "order", "delivery_note", "work_report",
+    "supplier_order", "passive_delivery_note",
+}
+
+
+def _payment_summary(doc):
+    """Payment state of one listed document: payment_status, due_date of the
+    first open installment, outstanding amount. A reversed installment counts
+    as open, as in get_situation; amounts are magnitudes because credit notes
+    may store them negative. A proforma (or quote, order, delivery note) is
+    not a receivable, and a document without installments has nothing to
+    report: both give nulls."""
+    payments = doc.get("payments_list") or []
+    if not payments or _enum_value(doc.get("type")) in _NOT_RECEIVABLE_TYPES:
+        return {"payment_status": None, "due_date": None, "outstanding": None}
+    open_ = [p for p in payments if _payment_status(p) != "paid"]
+    due_dates = [str(p["due_date"])[:10] for p in open_ if p.get("due_date")]
+    return {
+        "payment_status": _settlement(len(open_), len(payments)),
+        "due_date": min(due_dates, default=None),
+        "outstanding": round(sum(abs(p.get("amount") or 0) for p in open_), 2),
+    }
+
+
+def _settlement(open_count, total_count):
+    if not open_count:
+        return "paid"
+    return "not_paid" if open_count == total_count else "partially_paid"
 
 
 def _payment_entry(p):
@@ -731,7 +800,7 @@ async def list_tools():
     return [
         Tool(
             name="list_invoices",
-            description="Lista documenti emessi. Ritorna {count, page, pages, truncated, documents}: una pagina di 100 documenti, con truncated=true se ce ne sono altre — in quel caso chiedi la pagina successiva con page. Parametri: year (int), month (int opzionale), query (str opzionale), type (str opzionale: invoice, credit_note, proforma — default: invoice), page (int opzionale)",
+            description="Lista documenti emessi. Ritorna {count, page, pages, truncated, documents}: una pagina di 100 documenti, con truncated=true se ce ne sono altre — in quel caso chiedi la pagina successiva con page. Ogni documento riporta payment_status (paid / not_paid / partially_paid; null se il documento non ha rate o non è un credito: proforma, preventivo, ordine, DDT), due_date (prima scadenza aperta) e outstanding: importo ancora da incassare/pagare, sempre positivo e calcolato sulle rate (le stornate contano come aperte). Non sottrarlo da total: total ha il segno del documento (negativo sulle note di credito). Parametri: year (int), month (int opzionale), query (str opzionale), type (str opzionale: invoice, credit_note, proforma — default: invoice), page (int opzionale)",
             inputSchema={
                 "type": "object",
                 "properties": {
@@ -997,7 +1066,7 @@ async def list_tools():
         ),
         Tool(
             name="list_received_documents",
-            description="Lista fatture PASSIVE (ricevute dai fornitori). Ritorna {count, page, pages, truncated, documents}: una pagina di 100 documenti, con truncated=true se ce ne sono altre — in quel caso chiedi la pagina successiva con page. Parametri: year, month (opzionale), type (opzionale: expense, passive_credit_note, passive_delivery_note, self_invoice), page (int opzionale)",
+            description="Lista fatture PASSIVE (ricevute dai fornitori). Ritorna {count, page, pages, truncated, documents}: una pagina di 100 documenti, con truncated=true se ce ne sono altre — in quel caso chiedi la pagina successiva con page. Ogni documento riporta payment_status (paid / not_paid / partially_paid; null se il documento non ha rate o è un DDT passivo, che non è un debito), due_date (prima scadenza aperta) e outstanding: importo ancora da incassare/pagare, sempre positivo e calcolato sulle rate (le stornate contano come aperte). Non sottrarlo da total: total ha il segno del documento e, sui documenti passivi, è il lordo, mentre le rate sono al netto della ritenuta d'acconto. Parametri: year, month (opzionale), type (opzionale: expense, passive_credit_note, passive_delivery_note, self_invoice), page (int opzionale)",
             inputSchema={
                 "type": "object",
                 "properties": {
@@ -1169,7 +1238,8 @@ async def call_tool(name: str, arguments: dict) -> list[TextContent]:
                     "client": d.get("entity", {}).get("name") if d.get("entity") else None,
                     "total": get_total_from_doc(d),
                     "subject": d.get("subject"),
-                    "description": d.get("visible_subject")
+                    "description": d.get("visible_subject"),
+                    **_payment_summary(d),
                 }
                 if d.get("rc_center"):
                     inv["revenue_center"] = d["rc_center"]
@@ -1936,7 +2006,8 @@ async def call_tool(name: str, arguments: dict) -> list[TextContent]:
                 entry = {
                     "id": d.get("id"), "number": d.get("number"),
                     "date": str(d.get("date", "")), "supplier": supplier_name,
-                    "description": desc[:80], "total": _gross_of(d)
+                    "description": desc[:80], "total": _gross_of(d),
+                    **_payment_summary(d),
                 }
                 if d.get("rc_center"):
                     entry["cost_center"] = d["rc_center"]

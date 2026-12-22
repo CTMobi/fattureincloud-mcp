@@ -68,7 +68,7 @@
   },
 
   "tools": [
-    {"name": "list_invoices", "description": "List issued documents (invoices / credit notes / proformas) for a year, with optional month, type, and free-text query filters."},
+    {"name": "list_invoices", "description": "List issued documents (invoices / credit notes / proformas) for a year, with optional month, type, and free-text query filters, with payment status per document."},
     {"name": "get_invoice", "description": "Get full detail of a single document by ID (invoice, credit note, or proforma)."},
     {"name": "get_pdf_url", "description": "Return the PDF URL and the FattureInCloud web link for a document."},
     {"name": "list_clients", "description": "List clients with optional name / VAT filter."},
@@ -85,7 +85,7 @@
     {"name": "send_to_sdi", "description": "Send an invoice or credit note to the Italian Sistema di Interscambio (SDI). Irreversible."},
     {"name": "get_invoice_status", "description": "Read the e-invoice / SDI status of a document."},
     {"name": "send_email", "description": "Send a courtesy copy of a document by email. Requires the FIC_SENDER_EMAIL env var."},
-    {"name": "list_received_documents", "description": "List received (supplier) documents — expenses or received credit notes — for a year, with optional month and free-text query."},
+    {"name": "list_received_documents", "description": "List received (supplier) documents — expenses or received credit notes — for a year, with optional month and free-text query, with payment status per document."},
     {"name": "get_situation", "description": "Yearly financial dashboard: net revenue (invoices minus credit notes), collected, outstanding, costs, margin. Optional client filter. Reads at most 10 pages per list; past that the answer is flagged partial."},
     {"name": "check_numeration", "description": "Verify invoice numbering continuity for a given year. Reports gaps, unless the read was capped at 10 pages — then the answer is flagged partial and asserts nothing."},
     {"name": "list_cost_centers", "description": "List configured cost AND revenue centers (deduplicated union of the two FIC API endpoints, matching the 'Analisi centri c/r' view in FattureInCloud's UI). Validation on issued document mutations matches the input against revenue_centers only; validation on received document mutations matches against cost_centers only."},

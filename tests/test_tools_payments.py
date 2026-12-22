@@ -4267,3 +4267,213 @@ def test_unknown_tool_returns_structured_error(server_module):
     result = _run(server_module.call_tool("no_such_tool", {}))
     payload = json.loads(result[0].text)
     assert payload == {"success": False, "error": "Tool 'no_such_tool' non trovato"}
+
+
+# --------------------------------------------------------------------------
+# payment status in listings
+
+
+def test_payment_summary_states(server_module):
+    s = server_module._payment_summary
+    assert s(_issued_doc([_rate(1220.0, "2026-02-09", "paid")])) == \
+        {"payment_status": "paid", "due_date": None, "outstanding": 0.0}
+    assert s(_issued_doc([_rate(610.0, "2026-02-09", "paid"), _rate(610.0, "2026-03-09")])) == \
+        {"payment_status": "partially_paid", "due_date": "2026-03-09", "outstanding": 610.0}
+    assert s(_issued_doc([_rate(500.0, "2026-04-01"), _rate(720.0, "2026-03-01")])) == \
+        {"payment_status": "not_paid", "due_date": "2026-03-01", "outstanding": 1220.0}
+
+
+def test_payment_summary_reversed_counts_as_open(server_module):
+    out = server_module._payment_summary(_issued_doc([_rate(1220.0, "2026-02-09", "reversed")]))
+    assert out == {"payment_status": "not_paid", "due_date": "2026-02-09", "outstanding": 1220.0}
+
+
+def test_payment_summary_credit_note_negative_amounts(server_module):
+    out = server_module._payment_summary(_issued_doc([_rate(-244.0, "2026-02-09")]))
+    assert out["outstanding"] == 244.0
+
+
+def test_payment_summary_without_installments(server_module):
+    nulls = {"payment_status": None, "due_date": None, "outstanding": None}
+    assert server_module._payment_summary(_received_doc(None)) == nulls
+    assert server_module._payment_summary(_received_doc([])) == nulls
+
+
+def test_payment_summary_proforma_is_null(server_module):
+    doc = _issued_doc([_rate(1220.0, "2026-02-09")])
+    doc["type"] = "proforma"
+    assert server_module._payment_summary(doc) == \
+        {"payment_status": None, "due_date": None, "outstanding": None}
+
+
+def test_payment_summary_tolerates_missing_status_and_amount(server_module):
+    out = server_module._payment_summary(_issued_doc([{"amount": None, "due_date": "2026-02-09"}]))
+    assert out == {"payment_status": "not_paid", "due_date": "2026-02-09", "outstanding": 0.0}
+
+
+def test_payment_summary_sdk_shaped_dates(server_module):
+    doc = _sdk_shaped(_issued_doc([_rate(1220.0, "2026-02-09")]))
+    out = server_module._payment_summary(doc)
+    assert out["due_date"] == "2026-02-09"
+    assert out["payment_status"] == "not_paid"
+
+
+def test_list_invoices_reports_payment_status(server_module):
+    server = server_module
+    doc = MagicMock()
+    doc.to_dict.return_value = _issued_doc([_rate(610.0, "2026-02-09", "paid"), _rate(610.0, "2026-03-09")])
+    listed = MagicMock(); listed.data = [doc]; listed.last_page = 1
+    with patch.object(server.issued_api, "list_issued_documents", return_value=listed):
+        row = json.loads(_run(server.call_tool("list_invoices", {"year": 2026}))[0].text)["documents"][0]
+    assert row["payment_status"] == "partially_paid"
+    assert row["due_date"] == "2026-03-09"
+    assert row["outstanding"] == 610.0
+
+
+def test_list_invoices_credit_note_payment_status(server_module):
+    server = server_module
+    payload = _issued_doc([_rate(-244.0, "2026-02-09")]); payload["type"] = "credit_note"
+    doc = MagicMock(); doc.to_dict.return_value = payload
+    listed = MagicMock(); listed.data = [doc]; listed.last_page = 1
+    with patch.object(server.issued_api, "list_issued_documents", return_value=listed):
+        row = json.loads(_run(server.call_tool("list_invoices", {"year": 2026, "type": "credit_note"}))[0].text)["documents"][0]
+    assert row["total"] == -244.0
+    assert row["payment_status"] == "not_paid"
+    assert row["outstanding"] == 244.0
+
+
+def test_list_received_documents_reports_payment_status(server_module):
+    server = server_module
+    doc = MagicMock()
+    doc.to_dict.return_value = _received_doc([_rate(610.0, "2026-01-10")])
+    listed = MagicMock(); listed.data = [doc]; listed.last_page = 1
+    with patch.object(server.received_api, "list_received_documents", return_value=listed):
+        row = json.loads(_run(server.call_tool("list_received_documents", {"year": 2026}))[0].text)["documents"][0]
+    assert row["payment_status"] == "not_paid"
+    assert row["outstanding"] == 610.0
+
+
+def test_list_received_documents_outstanding_is_net_of_withholding(server_module):
+    server = server_module
+    payload = _received_doc([_rate(510.0, "2026-01-10")]); payload["amount_withholding_tax"] = 100.0
+    doc = MagicMock(); doc.to_dict.return_value = payload
+    listed = MagicMock(); listed.data = [doc]; listed.last_page = 1
+    with patch.object(server.received_api, "list_received_documents", return_value=listed):
+        row = json.loads(_run(server.call_tool("list_received_documents", {"year": 2026}))[0].text)["documents"][0]
+    assert row["total"] == 610.0
+    assert row["outstanding"] == 510.0
+
+
+def test_list_invoices_tolerates_installment_without_amount(server_module):
+    server = server_module
+    doc = MagicMock()
+    doc.to_dict.return_value = _issued_doc([{"amount": None, "due_date": "2026-02-09"}, _rate(1220.0, "2026-03-09")])
+    listed = MagicMock(); listed.data = [doc]; listed.last_page = 1
+    with patch.object(server.issued_api, "list_issued_documents", return_value=listed):
+        row = json.loads(_run(server.call_tool("list_invoices", {"year": 2026}))[0].text)["documents"][0]
+    assert row["total"] == 1220.0
+    assert row["outstanding"] == 1220.0
+
+
+# --------------------------------------------------------------------------
+# payment account refetch on a miss
+
+NEW_ACCOUNT = {"id": 112, "name": "Carta aziendale", "type": "standard", "virtual": False}
+
+
+def test_resolve_payment_account_refetches_on_miss(server_module):
+    server = server_module
+    import cache as cache_mod; cache_mod.invalidate_all(100)
+    server.fetch_payment_accounts(company_id=100)  # popola la cache con ACCOUNTS
+    with patch.object(server.info_api, "list_payment_accounts",
+                      return_value=_accounts_response(ACCOUNTS + [NEW_ACCOUNT])) as call:
+        account, error = server.resolve_payment_account("Carta aziendale")
+    assert error is None and account["id"] == 112
+    assert call.call_count == 1
+    assert server.fetch_payment_accounts(company_id=100)[-1]["id"] == 112  # cache aggiornata
+
+
+def test_resolve_payment_account_no_refetch_on_hit(server_module):
+    server = server_module
+    import cache as cache_mod; cache_mod.invalidate_all(100)
+    server.fetch_payment_accounts(company_id=100)
+    with patch.object(server.info_api, "list_payment_accounts") as call:
+        account, _ = server.resolve_payment_account(110)
+    assert account["id"] == 110
+    call.assert_not_called()
+
+
+def test_resolve_payment_account_still_missing_after_refetch(server_module):
+    server = server_module
+    import cache as cache_mod; cache_mod.invalidate_all(100)
+    server.fetch_payment_accounts(company_id=100)
+    with patch.object(server.info_api, "list_payment_accounts",
+                      return_value=_accounts_response(ACCOUNTS)) as call:
+        account, error = server.resolve_payment_account(999)
+    assert account is None and "999" in error
+    assert call.call_count == 1
+
+
+def test_resolve_payment_account_no_refetch_on_ambiguous(server_module):
+    server = server_module
+    import cache as cache_mod; cache_mod.invalidate_all(100)
+    server.fetch_payment_accounts(company_id=100)
+    with patch.object(server.info_api, "list_payment_accounts") as call:
+        account, error = server.resolve_payment_account("a")  # Banca Intesa e Cassa contanti
+    assert account is None and "ambiguo" in error
+    call.assert_not_called()
+
+
+def test_resolve_payment_account_no_refetch_on_empty_registry(server_module):
+    server = server_module
+    import cache as cache_mod; cache_mod.invalidate_all(100)
+    with patch.object(server.info_api, "list_payment_accounts",
+                      return_value=_accounts_response([])) as call:
+        account, error = server.resolve_payment_account(110)
+    assert account is None and "vuota" in error
+    assert call.call_count == 1  # un registro vuoto non va in cache: la prima lettura era già fresca
+
+
+def test_resolve_payment_account_no_refetch_on_blank_name(server_module):
+    server = server_module
+    import cache as cache_mod; cache_mod.invalidate_all(100)
+    server.fetch_payment_accounts(company_id=100)
+    with patch.object(server.info_api, "list_payment_accounts") as call:
+        account, error = server.resolve_payment_account("   ")
+    assert account is None and error
+    call.assert_not_called()
+
+
+def test_resolve_payment_account_refetch_failure_propagates(server_module):
+    server = server_module
+    import cache as cache_mod; cache_mod.invalidate_all(100)
+    server.fetch_payment_accounts(company_id=100)
+    with patch.object(server.info_api, "list_payment_accounts",
+                      side_effect=RuntimeError("503")) as call:
+        with pytest.raises(RuntimeError):
+            server.resolve_payment_account(999)
+    assert call.call_count == 1
+
+
+@pytest.mark.parametrize("doc_type", [
+    "quote", "order", "delivery_note", "work_report", "supplier_order", "passive_delivery_note",
+])
+def test_payment_summary_non_receivable_types_are_null(server_module, doc_type):
+    """Like a proforma, these documents are not receivables or payables:
+    installments on them must not read as an open credit or debt."""
+    doc = _issued_doc([_rate(1220.0, "2026-02-09")])
+    doc["type"] = doc_type
+    assert server_module._payment_summary(doc) == \
+        {"payment_status": None, "due_date": None, "outstanding": None}
+
+
+def test_resolve_payment_account_refetch_of_empty_registry_says_empty(server_module):
+    """A re-read that comes back empty reports the empty registry, not an
+    account missing from an empty list."""
+    server = server_module
+    import cache as cache_mod; cache_mod.invalidate_all(100)
+    server.fetch_payment_accounts(company_id=100)
+    with patch.object(server.info_api, "list_payment_accounts",
+                      return_value=_accounts_response([])):
+        account, error = server.resolve_payment_account(999)
+    assert account is None and "vuota" in error

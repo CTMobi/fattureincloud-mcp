@@ -126,6 +126,8 @@ Claude will:
 
 `list_invoices` and `list_received_documents` return `{count, page, pages, truncated, documents}`. FattureInCloud caps a listing at 100 documents per request, and unrolling a whole year into a conversation is rarely what you want, so the tools read one page: `truncated: true` means there are more, and `page` asks for the next one. The `query` filter is applied to the page that was read, not to the whole year.
 
+Each document also carries its payment state, read from its installments: `payment_status` (`paid`, `not_paid` or `partially_paid`), `due_date` (the first open installment) and `outstanding` (what is still to be collected or paid). A reversed installment counts as open. `outstanding` is always positive and is computed on the installments, which on supplier documents are net of the withholding tax, while `total` keeps the document's sign and is the gross there: do not subtract one from the other. Proformas, quotes, orders and delivery notes, which are not receivables or payables, and documents without installments report `null`.
+
 `get_situation` and `check_numeration` aggregate the whole year instead, and stop at 10 pages per list: past that ceiling the response carries `parziale: true` with a note saying so, and `check_numeration` also returns `continuous: null` — a truncated read verified nothing about the invoices it never fetched, and the numbers missing from it are not gaps in the numbering.
 
 ## Caching

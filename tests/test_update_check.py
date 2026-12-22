@@ -6,6 +6,7 @@ import io
 import json
 import socket
 import sys
+import time
 import urllib.error
 from unittest.mock import MagicMock, patch
 
@@ -114,6 +115,54 @@ def test_background_refresh_sets_current_latest(uc):
     assert uc.current_latest() == "v9.1.0"
 
 
+def _a_day_later(monkeypatch):
+    later = time.time() + 25 * 3600
+    monkeypatch.setattr("time.time", lambda: later)
+
+
+def _join(uc):
+    if uc._thread:
+        uc._thread.join(timeout=5)
+
+
+def test_known_release_survives_the_cache_expiry(uc, monkeypatch):
+    import cache
+    cache.put("latest_release", "_global", "v9.2.0")
+    uc.start_background_refresh()
+    _a_day_later(monkeypatch)
+    with patch("urllib.request.urlopen", side_effect=urllib.error.URLError("down")):
+        assert uc.current_latest() == "v9.2.0"
+        _join(uc)
+        assert uc.current_latest() == "v9.2.0"
+
+
+def test_long_session_finds_a_later_release(uc, monkeypatch):
+    with patch("urllib.request.urlopen", return_value=_response(b'{"tag_name": "v9.1.0"}')):
+        uc.start_background_refresh()
+        _join(uc)
+    _a_day_later(monkeypatch)
+    with patch("urllib.request.urlopen", return_value=_response(b'{"tag_name": "v9.3.0"}')) as urlopen:
+        uc.current_latest()
+        _join(uc)
+        assert uc.current_latest() == "v9.3.0"
+    urlopen.assert_called_once()
+
+
+@pytest.mark.parametrize("answer", [
+    {"side_effect": urllib.error.URLError("down")},
+    {"return_value": _response(b'{"tag_name": "v9.1.0"}')},
+])
+def test_one_call_a_day_even_without_a_cached_answer(uc, monkeypatch, answer):
+    monkeypatch.setenv("FIC_CACHE_DISABLED", "1")
+    with patch("urllib.request.urlopen", **answer) as urlopen:
+        uc.start_background_refresh()
+        for _ in range(3):
+            _join(uc)
+            uc.current_latest()
+        _join(uc)
+    urlopen.assert_called_once()
+
+
 @pytest.fixture
 def server_module(tmp_path, monkeypatch):
     monkeypatch.setenv("FIC_CACHE_DIR", str(tmp_path))
@@ -122,6 +171,7 @@ def server_module(tmp_path, monkeypatch):
     monkeypatch.setenv("FIC_ACCESS_TOKEN", "test_token")
     monkeypatch.setenv("FIC_COMPANY_ID", "100")
     monkeypatch.setenv("FIC_SENDER_EMAIL", "test@example.invalid")
+    monkeypatch.setattr("urllib.request.urlopen", MagicMock(side_effect=urllib.error.URLError("no network in tests")))
     for mod in ("server", "cache", "update_check"):
         sys.modules.pop(mod, None)
     return importlib.import_module("server")

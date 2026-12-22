@@ -3,7 +3,7 @@ Tells the user when a newer release of this server is published.
 
 GitHub's answer is untrusted: only `tag_name` is read, and only when it is a
 plain vX.Y.Z; the URL shown to the user is built here. Nothing waits on the
-network: startup uses the cached value, a daemon thread refreshes it. Never
+network: callers get the last known value, a daemon thread refreshes it. Never
 writes to stdout (the MCP stdio channel). Opt out with FIC_UPDATE_CHECK=0.
 """
 
@@ -14,6 +14,7 @@ import os
 import re
 import sys
 import threading
+import time
 import urllib.request
 
 import cache
@@ -26,8 +27,11 @@ CACHE_RESOURCE = "latest_release"
 CACHE_SCOPE = "_global"
 TAG_RE = re.compile(r"v([0-9]{1,6})\.([0-9]{1,6})\.([0-9]{1,6})")  # ASCII only, bounded
 
+CHECK_EVERY = 24 * 3600  # seconds, like the default TTL of cache.get
+
 _latest: str | None = None
 _thread: threading.Thread | None = None
+_last_attempt = 0.0
 
 
 def parse_tag(tag: object) -> tuple[int, int, int] | None:
@@ -80,15 +84,26 @@ def _refresh() -> None:
 
 
 def start_background_refresh() -> None:
-    global _thread
-    if not enabled() or cached_latest():
-        return  # a fresh (< 24 h) cached answer; no cache or a failed call retries at next startup
+    """Refresh the known release in a thread, at most one call a day per process."""
+    global _latest, _thread, _last_attempt
+    if not enabled():
+        return
+    cached = cached_latest()
+    if cached:
+        _latest = cached  # kept in memory: it outlives the cache entry
+        return
+    now = time.time()
+    if now - _last_attempt < CHECK_EVERY:
+        return  # no usable cache, or a failed or still running call: do not insist
+    _last_attempt = now
     _thread = threading.Thread(target=_refresh, name="update-check", daemon=True)
     _thread.start()
 
 
 def current_latest() -> str | None:
-    return _latest or cached_latest()
+    """The last known release. In a long session it also starts the daily refresh."""
+    start_background_refresh()
+    return _latest
 
 
 def notice(latest: str | None, current: str = __version__) -> dict | None:

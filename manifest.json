@@ -74,7 +74,7 @@
     "update_check": {
       "type": "boolean",
       "title": "New version notice",
-      "description": "At startup, at most once a day while the local cache is enabled, ask GitHub for the latest release of this extension and tell you when a newer one is available. The request carries no account data.",
+      "description": "At most once a day while the local cache is enabled, ask GitHub for the latest release of this extension and tell you when a newer one is available. The request carries no account data.",
       "default": true,
       "required": false
     }

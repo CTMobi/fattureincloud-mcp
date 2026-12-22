@@ -177,7 +177,7 @@ The label must already exist; centers are managed from FattureInCloud's web UI (
 
 ## Privacy & Data Handling
 
-- API calls go **directly** from your machine to FattureInCloud's servers (`api-v2.fattureincloud.it`). No data is routed through CTMobi or any third-party server. The only other call is a check of the latest GitHub release of this project, made at startup and at most once a day while the cache is enabled, with no account data (opt-out: `FIC_UPDATE_CHECK=0`).
+- API calls go **directly** from your machine to FattureInCloud's servers (`api-v2.fattureincloud.it`). No data is routed through CTMobi or any third-party server. The only other call is a check of the latest GitHub release of this project, made at most once a day while the cache is enabled, with no account data (opt-out: `FIC_UPDATE_CHECK=0`).
 - The local cache is plaintext JSON in your home directory. You control it.
 - Credentials live only in your `.env` (gitignored), shell, or MCP client `user_config`. They are never logged or transmitted to anyone other than FattureInCloud.
 - Full Privacy Policy: [`docs/PRIVACY.md`](https://github.com/CTMobi/fattureincloud-mcp/blob/main-ctmobi/docs/PRIVACY.md).

@@ -12,19 +12,18 @@
 
 ## Global Constraints
 
-- Il codice (dal task 2) parte solo quando l'utente conferma che quello della issue 20 non è in corso: tocca gli stessi file.
+- Il codice (dal task 2) parte dopo il merge di quello della issue 20, confermato dall'utente: tocca gli stessi file.
 - Repository pubblico: niente nomi di fornitori, importi, id o numeri reali in codice, test, documenti, commit, PR e issue.
 - Ogni scrittura vera la conferma l'utente, una alla volta. Il connettore FattureInCloud della sessione non si usa per provare il codice. Il token non si chiede e non si scrive in chat: i comandi che lo usano li lancia l'utente nel suo terminale.
 - Ogni rifiuto esce con `_error(...)` prima di scrivere. Dopo un PUT riuscito la risposta è sempre `success: true`.
 - Test solo con mock. Durante il lavoro si esegue il file nuovo, la suite completa una volta nel task 6:
   `uv run --frozen --with pytest pytest -q tests/test_tools_received.py`
-- Le righe del documento (`items_list`) non si inviano mai.
+- Le righe del documento (`items_list`) non si inviano mai, come in `set_payment`. Il PUT sostituisce gli array che riceve; un campo omesso dovrebbe restare com'è, e per le righe lo conferma solo la prova vera del task 6, prima del merge.
 
 ## Decisioni prese qui, da guardare in review
 
 - **Caratteri rifiutati:** `not value.isprintable()`, controllato prima di togliere gli spazi ai bordi. Oltre a `\n` e `\t` ferma gli spazi speciali e i caratteri invisibili che arrivano copiando da un PDF: un numero salvato così non si ritrova più con una ricerca.
 - **Valore vuoto:** è vuoto anche ciò che non ha lettere né cifre. `-` come partita IVA si rifiuta se è passato, e vale come assente se è già sul documento.
-- **`null`:** un argomento `null` vale come non passato.
 - **Doppioni:** la ricerca usa numero e fornitore inviati, così parte anche se la rilettura fallisce.
 
 ## Fatti dell'SDK che i test con `MagicMock` nascondono
@@ -370,7 +369,7 @@ Regole, una frase di avviso per gruppo, con i nomi dei campi separati da virgola
 | non salvati come richiesto (`Non salvati come richiesto: …`) | valore riletto diverso da quello in `wanted`. Per la partita IVA basta che coincida `_text_key` |
 | partita IVA rimasta com'era | è in `wanted`, ha la stessa `_text_key` del valore riletto, e questo è identico a prima. Non si può sapere se FIC ha ignorato il PUT o ha riportato il valore alla sua forma, e il testo lo dice: `supplier_vat_number è rimasta com'era: FattureInCloud può aver ignorato la modifica o aver riportato il valore alla sua forma.` |
 | dati del vecchio fornitore rimasti | un campo di `removed` riletto con il valore di prima |
-| cambiati senza richiesta | i tre campi correggibili fuori da `wanted` e da `removed`; gli altri campi di `entity` inviati; ogni altra chiave di `to_dict()` tranne `updated_at` e `attachment_token`; le rate confrontate con `_payment_entry` senza `id`. `0`, lista vuota e campo assente si equivalgono; nei dati del fornitore anche un segnaposto come `-` |
+| cambiati senza richiesta | i tre campi correggibili fuori da `wanted` e da `removed`; gli altri campi di `entity` inviati; ogni altra chiave di `to_dict()` tranne `updated_at` e `attachment_token`; le rate confrontate con `_payment_entry` senza `id`. `0`, `False`, lista vuota e campo assente si equivalgono; nei dati del fornitore anche un segnaposto come `-` |
 | allegato perso | `attachment_url` c'era prima e non c'è dopo |
 
 - [ ] **Step 1: Aggiungere i test**
@@ -407,9 +406,9 @@ def test_unexpected_differences_are_reported(server_module, arguments, after, wo
     # partita IVA ripassata uguale insieme a un nome nuovo
     ({"supplier_name": "Beta", "supplier_vat_number": "IT00000000001"},
      {"entity": {**ACME, "name": "Beta"}}),
-    # id delle rate e updated_at nuovi, zero dove il campo mancava
+    # id delle rate e updated_at nuovi, zero o False dove il campo mancava
     (NUMBER, {**NUMBER, "payments_list": [{**RATE, "id": 8}],
-              "updated_at": "2026-12-23 10:00:00", "amount_withholding_tax": 0}),
+              "updated_at": "2026-12-23 10:00:00", "amount_withholding_tax": 0, "is_marked": False}),
 ])
 def test_expected_differences_are_not_reported(server_module, arguments, after):
     result, _ = _update(server_module, _doc(), _doc(**after), **arguments)
@@ -443,7 +442,7 @@ def test_a_placeholder_vat_number_is_not_reported(server_module, after):
 **Interfaces:**
 
 - Consumes: `_same_supplier` (task 2), `_all_pages`.
-- Produces: `_received_twin_warning(doc_id: int, doc_type: str, number: str | None, entity: dict) -> str | None`. Non solleva mai. Senza numero restituisce `None`. Con `'`, `\` o caratteri non stampabili nel numero non cerca e lo dice. Altrimenti cerca con `q=f"invoice_number = '{number}'"`, il tipo del documento e `fieldset="detailed"`, ed elenca id e data degli altri ricevuti con lo stesso fornitore.
+- Produces: `_received_twin_warning(doc_id: int, doc_type: str, number: str | None, entity: dict) -> str | None`. Non solleva mai. Senza numero restituisce `None`. Con `'`, `\` o caratteri non stampabili nel numero non cerca e lo dice. Altrimenti cerca con `q=f"invoice_number = '{number}'"`, il tipo del documento e `fieldset="detailed"`, ed elenca id e data degli altri ricevuti con lo stesso fornitore. Se `_all_pages` dice che l'elenco è troncato, avvisa che la ricerca dei doppioni è incompleta, anche quando ne ha trovati.
 
 - [ ] **Step 1: Aggiungere i test**
 
@@ -486,6 +485,12 @@ def test_a_failed_search_is_a_warning(server_module):
     assert result["success"] is True and "doppioni" in result["warning"]
 
 
+def test_a_truncated_search_is_a_warning(server_module):
+    with patch.object(server_module, "_all_pages", return_value=([], True)):
+        result, _ = _update(server_module, _doc(), _doc(**NUMBER), **NUMBER)
+    assert result["success"] is True and "doppioni" in result["warning"]
+
+
 def test_twins_are_searched_even_when_the_read_back_fails(server_module):
     result, api = _update(server_module, _doc(), ApiException(status=500),
                           twins=[_doc(id=50, **NUMBER)], **NUMBER)
@@ -514,15 +519,23 @@ uv run --frozen --with pytest pytest -q tests/ && ./scripts/build.sh && VALIDATE
 
 - [ ] **Step 3: Prova vera, prima del merge.** Tre scritture dal checkout del branch, su documenti che l'utente sceglie tra quelli da correggere davvero. L'utente conferma e lancia ognuna; si guarda l'esito prima di passare alla successiva.
 
+  Prima di ogni scrittura si salva il documento fuori dal repository, per poter ripristinare righe e fornitore se si perdono. Il file contiene dati reali: si cancella a prova finita.
+
 ```bash
-uv run --frozen python -c "import asyncio, server; print(asyncio.run(server.call_tool('update_received_document', {'document_id': ID, 'invoice_number': 'NUMERO'}))[0].text)"
+uv run --frozen python -c "import json, server; d = server.received_api.get_received_document(company_id=server.COMPANY_ID, document_id=ID, fieldset='detailed').data; print(json.dumps(d.to_dict(), default=str, ensure_ascii=False, indent=2))" > ~/ricevuto-ID-prima.json
 ```
 
-  | Scrittura | Che cosa si guarda |
-  | --- | --- |
-  | solo il numero, su una spesa con righe, rata pagata e possibilmente un allegato | righe, rata, conto e allegato intatti anche nel pannello |
-  | un altro fornitore, su una spesa il cui fornitore ha un `id` | nessun dato del vecchio rimasto |
-  | la partita IVA mancante, su un fornitore con `id` | come FIC la salva, e la scheda del fornitore in anagrafica invariata |
+  Poi la scrittura, con gli argomenti della tabella:
+
+```bash
+uv run --frozen python -c "import asyncio, server; print(asyncio.run(server.call_tool('update_received_document', ARGOMENTI))[0].text)"
+```
+
+  | Scrittura | `ARGOMENTI` | Che cosa si guarda |
+  | --- | --- | --- |
+  | solo il numero, su una spesa con righe, rata pagata e possibilmente un allegato | `{'document_id': ID, 'invoice_number': 'NUMERO'}` | righe, rata, conto e allegato intatti anche nel pannello |
+  | un altro fornitore, su una spesa il cui fornitore ha un `id` | `{'document_id': ID, 'supplier_name': 'NOME', 'supplier_vat_number': 'PARTITA_IVA'}` | nessun dato del vecchio rimasto |
+  | la partita IVA mancante, su un fornitore con `id` | `{'document_id': ID, 'supplier_vat_number': 'PARTITA_IVA'}` | come FIC la salva, e la scheda del fornitore in anagrafica invariata |
 
   Se le righe si perdono o i fornitori si fondono, fermarsi: il design si rivede con l'utente. Se FIC aggiunge da sola il prefisso del paese (`123` riletto `IT123`), l'avviso è falso: `_received_update_warnings` accetta un prefisso aggiunto, non uno perso o cambiato, con un caso in più in `test_expected_differences_are_not_reported`.
 

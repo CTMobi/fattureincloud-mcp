@@ -332,6 +332,72 @@ def _payment_entry(p):
     return entry
 
 
+# Fields of a stored `entity` that say nothing about who the supplier is: the
+# SDK model adds the first one to every entity it reads.
+_NOT_SUPPLIER_DATA = {"default_payment_terms_type", "created_at", "updated_at"}
+
+
+def _text_key(value):
+    """Letters and digits only, case-insensitive: `S.r.l.` and `SRL` are the
+    same key. A placeholder such as `-` has an empty one, like no value."""
+    return "".join(c for c in str(value or "") if c.isalnum()).casefold()
+
+
+def _same_vat_number(a, b):
+    """Two VAT numbers written in different ways. A country prefix is ignored
+    only when one side lacks it: `DE123` is `123`, but it is not `FR123`."""
+    a, b = _text_key(a), _text_key(b)
+    if not a or not b:
+        return False
+    return a == b or any(x[:2].isalpha() and x[2:] == y for x, y in ((a, b), (b, a)))
+
+
+def _same_supplier(a, b):
+    """Two `entity` payloads with the same name or the same VAT number."""
+    name = _text_key(a.get("name"))
+    return ((bool(name) and name == _text_key(b.get("name")))
+            or _same_vat_number(a.get("vat_number"), b.get("vat_number")))
+
+
+def _corrected_supplier(stored, name, vat_number):
+    """The `entity` to send for a corrected supplier, as (entity, removed
+    fields, error). The stored data (id, address, tax code) is kept while the
+    supplier is still the same company, and dropped when the call clearly names
+    another one. A doubtful call is refused: what is dropped cannot be rebuilt."""
+    stored = stored or {}
+    passed = {k: v for k, v in (("name", name), ("vat_number", vat_number)) if v is not None}
+    stored_name, stored_vat = _text_key(stored.get("name")), _text_key(stored.get("vat_number"))
+    same_name = bool(stored_name) and _text_key(name) == stored_name
+
+    if not stored_name and not stored_vat:
+        if name is None:
+            return None, [], ("Il documento non ha un fornitore: passa supplier_name, "
+                              "perché FattureInCloud lo richiede a ogni modifica.")
+        keep = False
+    elif not passed or same_name:
+        keep = True
+    elif not stored_vat:
+        keep = name is None
+    elif vat_number is None:
+        return None, [], ("supplier_name è diverso dal fornitore salvato: passa anche "
+                          "supplier_vat_number, uguale a quella salvata se l'azienda è la stessa, "
+                          "oppure quella nuova.")
+    elif _same_vat_number(vat_number, stored_vat):
+        keep = True
+    elif name is None:
+        return None, [], ("supplier_vat_number è diversa da quella salvata: passa anche "
+                          "supplier_name, uguale a quello salvato se l'azienda è la stessa, "
+                          "oppure quello nuovo.")
+    else:
+        keep = False
+
+    if keep:
+        return {**stored, **passed}, [], None
+    removed = sorted(k for k, v in stored.items()
+                     if k not in passed and k not in _NOT_SUPPLIER_DATA and _text_key(v))
+    return passed, removed, None
+
+
 def _payment_terms_of(doc):
     """Stored payment terms of a document's first installment."""
     return ((doc.get("payments_list") or [{}])[0] or {}).get("payment_terms") or {}

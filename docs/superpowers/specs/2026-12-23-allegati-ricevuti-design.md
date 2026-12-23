@@ -55,8 +55,9 @@ di chi scrive, da confermare con questo documento.
 Nuova voce `user_config` di tipo `directory`, facoltativa, passata come `FIC_ATTACHMENTS_DIR`. Chi non
 usa Claude Desktop imposta la variabile d'ambiente. `~` si espande, come per `FIC_CACHE_DIR`.
 
-La funzione è spenta se il valore è vuoto o non è un percorso assoluto. Il secondo caso copre anche il
-testo `${user_config...}`, che Claude Desktop può lasciare quando il campo non è compilato.
+La funzione è spenta se il valore è vuoto o, dopo aver espanso `~`, non è un percorso assoluto. Il
+secondo caso copre anche il testo `${user_config...}`, che Claude Desktop può lasciare quando il campo
+non è compilato.
 
 ## Argomenti
 
@@ -101,7 +102,8 @@ chiamare FIC, quando la cache dei centri di costo o dei conti è vuota.
 **Correzione:** controlli sul file, lettura del documento, rifiuti della issue 22, controllo
 dell'allegato presente, caricamento, PUT della issue 22 con in più `attachment_token`, rilettura.
 
-- Il file si legge nel nostro codice e si passa all'SDK come `(nome, contenuto)`. Con il solo contenuto
+- Il file si legge nel nostro codice e si passa all'SDK come `(nome, contenuto)`. Il nome è quello del file
+  risolto, lo stesso di cui si è controllata l'estensione. Con il solo contenuto
   l'SDK manda un nome senza estensione, e FIC può rispondere 422 "Extension not valid"
   ([discussione 120](https://github.com/fattureincloud/api/discussions/120), sugli emessi).
 - Caricamento fallito, o risposta senza token: errore che dice che nulla è stato creato o modificato.
@@ -133,7 +135,7 @@ prenderne il posto.
 Solo quando c'è `attachment_path`:
 
 - `attachment`: `true` o `false` dalla rilettura, `null` se la rilettura è fallita;
-- `attachment_name`: il nome del file inviato.
+- `attachment_name`: il nome del file inviato, cioè di quello risolto.
 
 `attachment_url` si legge dal modello dell'SDK, perché `to_dict()` lo scarta (verificato sulla 2.1.5). È
 temporaneo e non si riporta mai.
@@ -172,7 +174,9 @@ senza dati del documento.
   stesso inizio (`Fatture-old`), collegamento verso l'esterno, collegamento `.pdf` a un `.txt` interno.
 - File non valido insieme a `cost_center` e `payment_account`, con la cache vuota: rifiuto senza leggere le
   anagrafiche.
-- Cartella configurata che è un collegamento simbolico, e percorso che comincia con `~`: file accettato.
+- Cartella configurata che è un collegamento simbolico o che comincia con `~`, e `attachment_path` che
+  comincia con `~`: file accettato.
+- Collegamento `fattura.pdf` a un altro PDF interno: a FIC e in `attachment_name` va il nome di quest'ultimo.
 - Fuori dalla cartella: stesso messaggio per un file che esiste e per uno che non esiste. Nessun messaggio
   contiene il percorso della cartella.
 - Caricamento fallito o senza token: nessuna creazione, nessuna modifica.

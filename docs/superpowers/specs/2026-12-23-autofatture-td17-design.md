@@ -39,9 +39,10 @@ del giro:
 - Creare un TD17 senza una spesa già registrata. È più stretto della issue, che
   ammetteva fornitore e importi passati a mano: la spesa si registra comunque, e leggerla
   evita di ricopiare importi. Vale anche per una fattura saldata per intero con un credito,
-  che non genera addebiti: prima si registra la spesa con `create_received_document`,
-  importo della fattura e `paid_date` senza `payment_account`. Così il costo resta
-  tracciato e non compare come debito.
+  che non genera addebiti: prima si registra la spesa con `create_received_document` e
+  `paid_date`, senza `payment_account`. Così resta tracciata e non compare come debito.
+  L'importo da registrare è una scelta contabile, di solito quello della fattura; se è
+  diverso dall'imponibile si passa `amount_net`.
 - Correggere numero o fornitore di una spesa già registrata: è la issue 22, un tool a sé.
 - Tool per l'anagrafica fornitori.
 - Operazioni su liste di documenti.

@@ -42,7 +42,7 @@ anche al TD17 (issue 20).
 
 Serve almeno un campo da cambiare. Annotazioni: `destructive=True, idempotent=True`, perché
 i dati del vecchio fornitore non si possono ricostruire. La descrizione chiede la conferma
-dell'utente prima di eseguire.
+dell'utente prima di eseguire, e dice di passare anche la partita IVA quando si cambia il nome.
 
 ## Flusso
 
@@ -51,7 +51,9 @@ dell'utente prima di eseguire.
 3. **Rifiuti**, prima di scrivere:
    - `e_invoice` vero: numero e fornitore vengono dall'XML dello SDI. Rifiuto anche se l'API
      non riporta il campo, perché nel dubbio non si scrive;
-   - `locked` vero.
+   - `locked` vero. Se manca non blocca, a differenza di `e_invoice`: la specifica descrive un
+     documento `locked` come non modificabile, quindi ci si aspetta che lo rifiuti l'API;
+   - fornitore ambiguo, secondo la tabella qui sotto.
 4. **Nessuna differenza** con i valori salvati: nessuna scrittura, `success: true` e
    `changes` vuoto.
 5. **PUT** con `type`, `entity`, le rate attraverso `_payment_entry` (se ce ne sono) e
@@ -60,21 +62,30 @@ dell'utente prima di eseguire.
 
 ### Fornitore: quando si conserva il resto
 
-La partita IVA decide se è la stessa azienda. Se il documento ne ha una e la chiamata ne
-passa una, conta il confronto tra le due (senza spazi, maiuscole e prefisso `IT`).
-Altrimenti conta il nome.
+La partita IVA decide se è la stessa azienda. Se il documento non ne ha una, decide il nome.
+Nel dubbio il tool rifiuta e dice che cosa passare: i dati del vecchio fornitore si perdono
+solo quando la chiamata indica chiaramente un'altra azienda. Se cambia solo il numero,
+`entity` si rimanda com'è salvata.
 
-| Caso | `entity` inviata |
-| --- | --- |
-| stessa partita IVA, nome diverso | quella salvata, con il nome nuovo |
-| stesso nome, partita IVA che mancava | quella salvata, con la partita IVA |
-| partita IVA diversa | solo nome e partita IVA |
-| nome diverso, senza due partite IVA da confrontare | solo il nome e, se passata, la partita IVA |
+| Sul documento | Nella chiamata | Esito |
+| --- | --- | --- |
+| partita IVA | stessa partita IVA | `entity` salvata, con i valori passati |
+| partita IVA | partita IVA diversa e nome | solo nome e partita IVA |
+| partita IVA | partita IVA diversa, senza nome | rifiuto: serve il nome |
+| partita IVA | stesso nome scritto in altro modo, senza partita IVA | `entity` salvata, con il nome passato |
+| partita IVA | nome diverso, senza partita IVA | rifiuto: serve la partita IVA, uguale o nuova |
+| nome, senza partita IVA | stesso nome, o solo la partita IVA | `entity` salvata, con i valori passati |
+| nome, senza partita IVA | nome diverso | solo il nome e, se passata, la partita IVA |
+| nessun fornitore | nome | solo il nome e, se passata, la partita IVA |
+| nessun fornitore | senza nome, anche se cambia solo il numero | rifiuto: serve il nome, perché il PUT richiede `entity` |
 
-L'ultimo è il caso tipico: dall'estratto conto alla fattura. Negli ultimi due `id`,
-indirizzo, codice fiscale e il resto non passano al nuovo fornitore. La risposta elenca i
-campi rimossi. Chi corregge solo la ragione sociale della stessa azienda ripassa la partita
-IVA e conserva tutto.
+- **Partite IVA:** si confrontano senza spazi e maiuscole. Il prefisso del paese, due lettere,
+  si ignora solo se manca da una delle due: `DE123` e `123` coincidono, `DE123` e `FR123` no.
+- **Nomi:** si confrontano senza maiuscole, spazi e punteggiatura: `S.r.l.` e `SRL` coincidono.
+
+Il caso tipico, dall'estratto conto alla fattura, è un nome diverso su un documento senza
+partita IVA. Quando il fornitore è un altro, `id`, indirizzo, codice fiscale e il resto non
+passano al nuovo, e la risposta elenca i campi rimossi.
 
 ### Tipo `self_invoice`
 
@@ -96,9 +107,11 @@ Il `warning` raccoglie:
 - allegato presente prima e assente dopo;
 - un altro ricevuto dello stesso tipo con stesso numero e stesso fornitore, con id e data:
   può essere una doppia registrazione. Si cerca con `q=invoice_number = '…'`, il fornitore si
-  confronta qui;
-- controllo non riuscito, o numero con un apostrofo, che la sintassi di `q` non dice come
-  scrivere.
+  confronta qui con le regole di sopra. Il documento appena corretto si esclude per `id`,
+  perché la ricerca trova anche lui;
+- ricerca dei doppioni non riuscita, o saltata perché il numero contiene un apostrofo, `\` o
+  caratteri di controllo. La sintassi di `q` non dice come scriverli, e un numero non deve
+  poter cambiare il filtro.
 
 Dopo il PUT un errore di rilettura o di ricerca non diventa mai un fallimento: la scrittura
 c'è stata, la risposta resta `success: true` e lo dice nel `warning`.
@@ -118,6 +131,18 @@ c'è stata, la risposta resta `success: true` e lo dice nel `warning`.
 - **`entity` sostituita o fusa.** Non è documentato. L'SDK toglie i valori nulli, quindi non
   si può chiedere di azzerare `id`. Se FIC fondesse i due fornitori, la rilettura lo mostra.
 
+## Lettura preliminare, prima del codice
+
+In sola lettura, con le credenziali nell'ambiente dell'utente, su due documenti scelti da lui:
+
+- uno arrivato dallo SDI: `e_invoice` deve essere vero;
+- uno inserito a mano: `e_invoice` deve essere `false` esplicito. L'SDK toglie i campi assenti o
+  nulli: se qui manca, il tool rifiuterebbe proprio i documenti per cui nasce, e la regola sui
+  rifiuti si rivede.
+
+Su entrambi si guarda anche se arriva `locked`. Si legge con l'SDK, perché
+`get_received_document` non riporta quei due campi.
+
 ## Prova vera, prima del merge
 
 Si esegue dal checkout del branch, con le credenziali FIC nell'ambiente dell'utente. Il
@@ -130,8 +155,6 @@ Una scrittura alla volta, ognuna confermata dall'utente, su documenti che scegli
 2. un fornitore diverso, su una spesa il cui fornitore ha un `id`;
 3. la partita IVA mancante su un fornitore con `id`, guardando poi la sua scheda in anagrafica.
 
-Prima, in sola lettura: `e_invoice` e `locked` arrivano davvero su un documento dello SDI. Si
-legge con l'SDK, perché `get_received_document` non riporta quei due campi.
 L'esito va nella issue 8 e nel README, senza dati dei documenti. Se le righe si perdono o i
 fornitori si fondono, il design si rivede prima del merge.
 
@@ -140,11 +163,17 @@ fornitori si fondono, il design si rivede prima del merge.
 Ogni test di scrittura controlla anche il corpo inviato, non solo la risposta.
 
 - Solo numero: fornitore, rate e tipo inviati come salvati, righe non inviate.
-- Le quattro righe della tabella del fornitore, più i campi rimossi in risposta.
+- Ogni riga della tabella del fornitore, più i campi rimossi in risposta.
+- Confronto delle partite IVA con spazi, minuscole e prefisso (`DE123` con `123` e con `FR123`);
+  confronto dei nomi con maiuscole e punteggiatura.
 - `passive_credit_note` conserva il tipo; rata pagata conserva stato, data e conto; una rata
   `reversed` resta tale.
 - Rifiuti senza scrittura: nessun campo, valore vuoto, `e_invoice` vero o assente, `locked`.
+- `e_invoice: false` esplicito, con `locked` assente: la scrittura parte.
 - Valori uguali: nessuna scrittura.
+- PUT che fallisce (`ApiException`): errore, nessuna rilettura.
+- Doppioni: il documento stesso non viene segnalato; con apostrofo, `\` o caratteri di controllo
+  nel numero la ricerca non parte.
 - `warning`: righe sparite, importo cambiato, vecchio fornitore rimasto, allegato perso,
   doppione, rilettura fallita, ricerca fallita.
 

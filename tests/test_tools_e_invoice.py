@@ -86,6 +86,10 @@ def test_send_to_sdi_does_not_send_what_it_could_not_verify(server_module, verif
 @pytest.mark.parametrize("doc,xml", [
     ({}, _xml(td="TD01")),                                    # TD17 senza ei_raw
     ({"ei_raw": None}, _xml(td="TD01")),
+    # FIC li ammette su questo tipo, ma non sono autofatture
+    ({"ei_raw": None}, _xml(td="TD04")),
+    ({"ei_raw": _raw("TD04")}, _xml(td="TD04")),
+    ({"ei_raw": _raw("TD24")}, _xml(td="TD24")),
     ({}, _xml(td="TD18")),                                    # diverso dal codice salvato
     ({}, _xml(refs=())),                                      # senza riferimento
     ({"ei_raw": _raw(refs=())}, _xml(refs=())),

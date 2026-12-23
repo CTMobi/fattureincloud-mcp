@@ -112,7 +112,7 @@ Annotazione `_ann()`, come `create_invoice`.
 | `original_invoice_number` | no | default: il numero sulla spesa. Se passato, vince |
 | `original_invoice_date` | solo con `original_invoice_number` | altrimenti è la data della spesa |
 | `amount_net` | no | imponibile in euro, positivo. Default: il netto della spesa (sotto) |
-| `vat_rate` / `vat_id` | no | default 22, risolti come nelle altre righe. Se l'anagrafica ha più aliquote al 22% e nessuna predefinita, vale quella dell'autofattura più recente al 22%; la risposta riporta `vat_id` |
+| `vat_rate` / `vat_id` | no | default 22, risolti come nelle altre righe. Se l'anagrafica ha più aliquote al 22% e nessuna predefinita, vale quella del TD17 più recente al 22%; la risposta riporta `vat_id` |
 | `description` | no | default: "integrazione/autofattura per acquisto servizi dall'estero" |
 | `numeration` | no | default: la serie dell'autofattura più recente. Stringa vuota: la serie predefinita di FIC |
 | `supplier_id` | no | serve solo quando il fornitore non si risolve da solo |
@@ -244,11 +244,14 @@ In quel caso l'esito della verifica è `null` e `warning` lo spiega.
   `DatiFattureCollegate`. Se il documento li riporta e l'XML non coincide,
   rifiuto. Prende le differenze tra XML e documento, non un riferimento già sbagliato sul
   documento (nei limiti).
-- Rifiuta comunque un TD01, che FIC ammette su questo tipo ma qui è un TD17 a cui manca
-  `ei_raw`, e un TD17 senza riferimento alla fattura originale.
+- Rifiuta comunque un codice che non è di autofattura, anche se è quello salvato: FIC
+  ammette su questo tipo pure TD01, TD04 o TD24. Un TD01 qui è un TD17 a cui manca
+  `ei_raw`, e una nota di credito estera è un TD17 negativo, non un TD04. Passano TD16,
+  TD17, TD18, TD19, TD20, TD22, TD23 e TD28; gli altri si inviano dal pannello.
+- Rifiuta un TD17 senza riferimento alla fattura originale.
 - Rifiuta un TD17, TD18, TD19 o TD28 con un cedente italiano nell'XML (`IdPaese` `IT`,
   errore SDI 00473), anche se creato dal pannello.
-- Un'autofattura del pannello con un altro codice e senza `ei_raw` passa: non c'è un valore
+- Un'autofattura del pannello con un altro di questi codici e senza `ei_raw` passa: non c'è un valore
   atteso da confrontare. Sulle bozze del tool il controllo regge, perché FIC conserva
   `ei_raw` (passo 0).
 

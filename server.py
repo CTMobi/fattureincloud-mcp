@@ -56,6 +56,9 @@ RECEIVED_DOCUMENT_TYPES = ("expense", "passive_credit_note", "passive_delivery_n
 SELF_INVOICE_EI_CODE = "M5UXCR1"
 # The rest of what the panel puts in its own TD17, read on real ones.
 SELF_INVOICE_TAX_REGIME = "RF01"
+# FIC allows ordinary codes too (TD01, TD04, TD24...) on a self_supplier_invoice:
+# only these are self-invoices.
+SELF_INVOICE_CODES = ("TD16", "TD17", "TD18", "TD19", "TD20", "TD22", "TD23", "TD28")
 # Codes the SDI discards (error 00473) when the supplier's country is IT.
 FOREIGN_SUPPLIER_CODES = ("TD17", "TD18", "TD19", "TD28")
 # Seconds per attempt: the SDK has no limit of its own, and its HTTP client
@@ -589,12 +592,17 @@ def _original_references(doc):
     ]
 
 
+def _stored_td_code(doc):
+    """TD code in the raw e-invoice attributes of the document, or None."""
+    return (_ei_general_data(doc).get("DatiGeneraliDocumento") or {}).get("TipoDocumento")
+
+
 def _self_invoice_xml_error(doc, xml):
     """Why a self-invoice must not be sent, or None. FIC's check looks at the
     format: it passes a TD01, or a TD17 that names no original invoice."""
     code = xml["td_code"]
-    stored = (_ei_general_data(doc).get("DatiGeneraliDocumento") or {}).get("TipoDocumento")
-    if code in (None, "TD01"):
+    stored = _stored_td_code(doc)
+    if code not in SELF_INVOICE_CODES:
         return f"l'XML ha codice {code or 'assente'}: non è un'autofattura"
     if stored and code != stored:
         return f"l'XML ha codice {code}, il documento {stored}"
@@ -721,13 +729,15 @@ def _latest_numeration(documents):
 
 
 def _latest_22_vat_id(documents):
-    """The 22% VAT type of the most recent self-invoice that has an active one, or
-    None. Several 22% types can be active with none marked as default, and they
-    are not equivalent (one defers the VAT): the user's last choice decides."""
+    """The 22% VAT type of the most recent TD17 that has an active one, or None.
+    Several 22% types can be active with none marked as default, and they are not
+    equivalent (one defers the VAT): the user's last choice for a TD17 decides."""
     active = {t["id"] for t in fetch_vat_types(company_id=COMPANY_ID)
               if t.get("value") == 22 and not t.get("is_disabled")}
     for doc in sorted(documents, key=lambda d: (str(d.get("date") or ""), d.get("id") or 0),
                       reverse=True):
+        if _stored_td_code(doc) != "TD17":
+            continue
         for item in doc.get("items_list") or []:
             vat_id = (item.get("vat") or {}).get("id")
             if vat_id in active:
@@ -1416,7 +1426,7 @@ async def list_tools():
                     "original_invoice_number": {"type": "string", "minLength": 1, "description": "Numero della fattura del fornitore, massimo 20 caratteri (default: quello registrato sulla spesa). Se passato serve anche original_invoice_date"},
                     "original_invoice_date": {"type": "string", "description": "Data della fattura del fornitore YYYY-MM-DD (default: data della spesa)"},
                     "amount_net": {"type": "number", "exclusiveMinimum": 0, "description": "Imponibile in euro, sempre positivo (default: il netto della spesa). Serve quando l'addebito è diverso dalla fattura"},
-                    "vat_rate": {"type": "number", "description": "Aliquota IVA (default: 22; se l'anagrafica ha più aliquote al 22% e nessuna predefinita, quella dell'autofattura più recente al 22%)"},
+                    "vat_rate": {"type": "number", "description": "Aliquota IVA (default: 22; se l'anagrafica ha più aliquote al 22% e nessuna predefinita, quella del TD17 più recente al 22%)"},
                     "vat_id": {"type": ["integer", "string"], "description": "ID aliquota IVA (opzionale, vince su vat_rate)"},
                     "description": {"type": "string", "description": "Descrizione della riga (default: integrazione/autofattura per acquisto servizi dall'estero)"},
                     "numeration": {"type": "string", "description": "Serie di numerazione (default: quella dell'autofattura più recente; stringa vuota per la serie predefinita)"},

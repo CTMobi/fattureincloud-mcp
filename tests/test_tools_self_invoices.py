@@ -366,9 +366,9 @@ def test_an_ambiguous_zero_rate_is_refused(server_module, net):
     create.assert_not_called()
 
 
-def _used(vat_id, **over):
+def _used(vat_id, td="TD17", **over):
     """Un'autofattura di un'altra fattura, con una riga a questa aliquota."""
-    return _self_doc(ei_raw=_raw(refs=(("OLD-1", "2026-02-05"),)), items_list=[
+    return _self_doc(ei_raw=_raw(td, refs=(("OLD-1", "2026-02-05"),)), items_list=[
         {"name": "Servizio", "qty": 1, "net_price": 100.0, "vat": {"id": vat_id}}], **over)
 
 
@@ -381,6 +381,8 @@ AMBIGUOUS_22 = [(50, 22.0, False), (51, 22.0, False), (52, 22.0, True), (6, 0.0,
     ({}, [_used(50, id=1, date="2026-04-01"), _used(51, id=2)], 50),   # la più recente per data
     ({}, [_used(6, id=1, date="2026-04-01"), _used(51, id=2)], 51),    # lo 0% non è il default
     ({}, [_used(52, id=1, date="2026-04-01"), _used(51, id=2)], 51),   # disattivata
+    ({}, [_used(50, "TD16", id=1, date="2026-04-01"), _used(51, id=2)], 51),   # non è un TD17
+    ({}, [_used(50, "TD16")], None),
     ({"vat_id": 50}, [_used(51)], 50),
     ({}, [_used(6)], None),
     ({"vat_rate": 22}, [_used(51)], None),                             # chiesta così: resta ambigua

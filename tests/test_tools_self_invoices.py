@@ -302,3 +302,159 @@ def test_list_invoices_reports_the_numeration(server_module):
     document = json.loads(out[0].text)["documents"][0]
     assert document["numeration"] == "Autofattura"
     assert document["payment_status"] is None
+
+
+SUPPLIER = {"id": 7, "name": "Example Cloud Ltd", "vat_number": "IE0000000X",
+            "address_street": "1 Example Street", "address_city": "Dublin",
+            "address_postal_code": "D01", "country": "Irlanda"}
+
+
+def _duplicate(server, docs, number="INV-1", date="2026-03-05", negative=False, supplier=SUPPLIER):
+    return server._duplicate_self_invoice(
+        docs, number=number, date=datetime.strptime(date, "%Y-%m-%d").date(),
+        supplier=supplier, negative=negative)
+
+
+@pytest.mark.parametrize("number,date,found", [
+    ("INV-1", "2026-03-05", True),
+    (" inv-1 ", "2026-03-05", True),
+    ("INV-2", "2026-03-05", False),
+    ("INV-1", "2026-08-31", True),     # 179 giorni
+    ("INV-1", "2026-09-01", False),    # 180 giorni
+    ("INV-1", "2027-03-05", False),
+])
+def test_duplicate_key(server_module, number, date, found):
+    assert bool(_duplicate(server_module, [_self_doc()], number, date)) is found
+
+
+def test_duplicate_across_new_year(server_module):
+    doc = _self_doc(ei_raw=_raw(refs=(("INV-1", "2025-12-30"),)))
+    assert _duplicate(server_module, [doc], date="2026-01-03")
+
+
+def test_duplicate_looks_at_every_linked_invoice(server_module):
+    doc = _self_doc(ei_raw=_raw(refs=(("INV-0", "2026-02-05"), ("INV-1", "2026-03-05"))))
+    assert _duplicate(server_module, [doc])
+
+
+def test_duplicate_ignores_the_opposite_sign(server_module):
+    negative = _self_doc(payments_list=[
+        {"amount": -122.0, "due_date": "2026-03-20", "status": "reversed"}])
+    assert not _duplicate(server_module, [negative])
+    assert _duplicate(server_module, [negative], negative=True)
+
+
+@pytest.mark.parametrize("entity,found", [
+    ({"id": 7}, True), ({"vat_number": "IE0000000X"}, True),
+    ({"name": " example cloud ltd "}, True), ({"id": 8, "name": "Altro"}, False),
+])
+def test_duplicate_matches_the_supplier_on_any_key(server_module, entity, found):
+    assert bool(_duplicate(server_module, [_self_doc(entity=entity)])) is found
+
+
+def test_doubt_counts_as_a_duplicate(server_module):
+    undated = _self_doc(ei_raw=_raw(refs=(("INV-1", None),)))
+    assert _duplicate(server_module, [undated], date="2024-01-01")
+    assert _duplicate(server_module, [_self_doc(payments_list=None)], negative=True)
+
+
+def test_incomplete_self_invoices_are_skipped(server_module):
+    bare = _self_doc(ei_raw=None, payments_list=None, numeration=None, entity=None,
+                     date="2026-05-01")
+    assert _duplicate(server_module, [bare]) is None
+    assert server_module._latest_numeration([_self_doc(), bare]) == "Autofattura"
+    assert server_module._latest_numeration([bare]) is None
+
+
+def _resolve(server, supplier_id=None, entity=None, suppliers=(SUPPLIER,), pages=1):
+    """Chiama _resolve_supplier su un'anagrafica finta. Restituisce l'esito e il mock dell'elenco."""
+    def get_supplier(*, supplier_id, **_):
+        found = [s for s in suppliers if s["id"] == supplier_id]
+        if not found:
+            raise NotFoundException(status=404)
+        return _doc_response(found[0])
+    listing = MagicMock(data=[_sdk_obj(s) for s in suppliers], last_page=pages)
+    with patch.object(server.suppliers_api, "get_supplier", side_effect=get_supplier), \
+         patch.object(server.suppliers_api, "list_suppliers", return_value=listing) as listed:
+        return server._resolve_supplier(supplier_id, entity or {}), listed
+
+
+OTHER = {**SUPPLIER, "id": 8, "name": "Altro Fornitore Ltd", "vat_number": "IE1111111X"}
+
+
+def test_supplier_id_wins(server_module):
+    (supplier, error, _), listed = _resolve(
+        server_module, 7, {"vat_number": "IE1111111X"}, (SUPPLIER, OTHER))
+    assert supplier["id"] == 7 and error is None
+    listed.assert_not_called()
+
+
+@pytest.mark.parametrize("entity", [
+    {"id": 7, "name": "Altro Fornitore Ltd"},
+    {"vat_number": " ie0000000x ", "name": "Altro Fornitore Ltd"},
+    {"vat_number": "", "name": " EXAMPLE cloud ltd"},
+])
+def test_supplier_by_expense_id_vat_then_name(server_module, entity):
+    (supplier, error, _), _ = _resolve(server_module, None, entity, (OTHER, SUPPLIER))
+    assert supplier["id"] == 7 and error is None
+
+
+def test_unknown_supplier_id_is_refused(server_module):
+    (supplier, error, _), listed = _resolve(server_module, 99, {"name": "Example Cloud Ltd"})
+    assert supplier is None and "99" in error
+    listed.assert_not_called()
+
+
+def test_ambiguous_supplier_lists_candidates(server_module):
+    twin = {**OTHER, "vat_number": SUPPLIER["vat_number"]}
+    (supplier, error, candidates), _ = _resolve(
+        server_module, None, {"vat_number": "IE0000000X", "name": "Example Cloud Ltd"},
+        (SUPPLIER, twin))
+    assert supplier is None and "supplier_id" in error
+    assert [c["id"] for c in candidates] == [7, 8]
+
+
+def test_missing_supplier_lists_similar_names(server_module):
+    many = [{**SUPPLIER, "id": i, "name": f"Example Cloud {i}"} for i in range(20, 35)]
+    (supplier, error, candidates), _ = _resolve(
+        server_module, None, {"name": "example cloud"}, (OTHER, *many))
+    assert supplier is None and "supplier_id" in error
+    assert candidates == [{"id": i, "name": f"Example Cloud {i}"} for i in range(20, 30)]
+    (_, _, candidates), _ = _resolve(server_module, None, {"name": "Example Cloud Ltd Dublin"})
+    assert [c["id"] for c in candidates] == [7]
+
+
+def test_a_nameless_expense_has_no_candidates(server_module):
+    (supplier, error, candidates), _ = _resolve(server_module, None, {})
+    assert supplier is None and "supplier_id" in error and candidates == []
+
+
+def test_truncated_registry_asks_for_the_id(server_module):
+    (supplier, error, _), _ = _resolve(
+        server_module, None, {"name": "Example Cloud Ltd"}, pages=server_module.MAX_PAGES + 1)
+    assert supplier is None and "supplier_id" in error
+
+
+@pytest.mark.parametrize("supplier_id", [7, None])
+def test_incomplete_supplier_names_the_fields(server_module, supplier_id):
+    bare = {k: v for k, v in SUPPLIER.items() if k not in ("country", "address_city")}
+    (supplier, error, _), _ = _resolve(
+        server_module, supplier_id, {"name": "Example Cloud Ltd"}, ({**bare, "address_city": " "},))
+    assert supplier is None and "paese" in error and "città" in error
+    assert "indirizzo" not in error
+
+
+def test_entity_of_supplier_copies_only_what_is_there(server_module):
+    entity = server_module._entity_of_supplier({**SUPPLIER, "tax_code": "", "notes": "privata"})
+    assert entity == {**SUPPLIER, "ei_code": "M5UXCR1"}
+
+
+def test_self_invoices_since_reads_from_january(server_module):
+    listing = MagicMock(data=[_sdk_obj(_self_doc())], last_page=server_module.MAX_PAGES + 1)
+    with patch.object(server_module.issued_api, "list_issued_documents",
+                      return_value=listing) as listed:
+        documents, truncated = server_module._self_invoices_since(2025)
+    assert truncated is True and documents[0]["numeration"] == "Autofattura"
+    assert listed.call_args.kwargs["type"] == "self_supplier_invoice"
+    assert listed.call_args.kwargs["q"] == "date >= '2025-01-01'"
+    assert listed.call_args.kwargs["fieldset"] == "detailed"

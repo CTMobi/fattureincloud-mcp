@@ -22,6 +22,7 @@ from fattureincloud_python_sdk.api.issued_documents_api import IssuedDocumentsAp
 from fattureincloud_python_sdk.api.issued_e_invoices_api import IssuedEInvoicesApi
 from fattureincloud_python_sdk.api.received_documents_api import ReceivedDocumentsApi
 from fattureincloud_python_sdk.api.clients_api import ClientsApi
+from fattureincloud_python_sdk.api.suppliers_api import SuppliersApi
 from fattureincloud_python_sdk.api.companies_api import CompaniesApi
 from fattureincloud_python_sdk.api.info_api import InfoApi
 
@@ -50,6 +51,10 @@ MAX_PAGES = 10
 # ReceivedDocumentType, from the official OpenAPI spec
 RECEIVED_DOCUMENT_TYPES = ("expense", "passive_credit_note", "passive_delivery_note", "self_invoice")
 
+# Fatture in Cloud's own SDI code, the same for all its customers: the recipient
+# of a self-invoice is the company itself, not the supplier it is made out to.
+SELF_INVOICE_EI_CODE = "M5UXCR1"
+
 ACCESS_TOKEN = os.getenv("FIC_ACCESS_TOKEN", "")
 COMPANY_ID = int(os.getenv("FIC_COMPANY_ID", "0"))
 SENDER_EMAIL = os.getenv("FIC_SENDER_EMAIL", "")
@@ -62,6 +67,7 @@ issued_api = IssuedDocumentsApi(api_client)
 einvoice_api = IssuedEInvoicesApi(api_client)
 received_api = ReceivedDocumentsApi(api_client)
 clients_api = ClientsApi(api_client)
+suppliers_api = SuppliersApi(api_client)
 companies_api = CompaniesApi(api_client)
 info_api = InfoApi(api_client)
 
@@ -578,6 +584,112 @@ def _self_invoice_xml_error(doc, xml):
         if not any(n == number and date in (None, d) for n, d in xml["references"]):
             return f"l'XML non riporta la fattura originale {number}{f' del {date}' if date else ''}"
     return None
+
+
+def _same_text(a, b):
+    a, b = (str(x or "").strip().casefold() for x in (a, b))
+    return bool(a) and a == b
+
+
+def _resolve_supplier(supplier_id, entity):
+    """The registry entry of an expense's supplier: the SDI wants an address
+    and a country, which the expense does not carry. Matched by `supplier_id`
+    when given, else by the expense's supplier id, VAT number, then identical
+    name. Returns (supplier, error, candidates). Never cached: whoever
+    completes the registry retries right away."""
+    if supplier_id is not None:
+        try:
+            supplier = suppliers_api.get_supplier(
+                company_id=COMPANY_ID, supplier_id=supplier_id, fieldset="detailed").data.to_dict()
+        except NotFoundException:
+            return None, f"supplier_id {supplier_id} non esiste nell'anagrafica fornitori.", []
+        return _complete_supplier(supplier)
+
+    # compared here rather than with `q`: an apostrophe in a name breaks the filter
+    docs, truncated = _all_pages(
+        suppliers_api.list_suppliers, company_id=COMPANY_ID, fieldset="detailed")
+    if truncated:
+        return None, "Anagrafica fornitori troppo lunga per la ricerca: indica supplier_id.", []
+    suppliers = [s.to_dict() for s in docs]
+    for key in ("id", "vat_number", "name"):
+        found = [s for s in suppliers if _same_text(s.get(key), entity.get(key))]
+        if len(found) == 1:
+            return _complete_supplier(found[0])
+        if found:
+            return None, "Più fornitori corrispondono: indica quale con supplier_id.", _names_of(found)
+
+    name = str(entity.get("name") or "").strip().casefold()
+    similar = [
+        s for s in suppliers
+        if name and (other := str(s.get("name") or "").strip().casefold())
+        and (name in other or other in name)
+    ]
+    return None, (f"Fornitore '{entity.get('name') or ''}' non trovato nell'anagrafica fornitori: "
+                  "indica supplier_id, oppure crealo dal pannello."), _names_of(similar[:10])
+
+
+def _names_of(suppliers):
+    return [{"id": s.get("id"), "name": s.get("name")} for s in suppliers]
+
+
+def _complete_supplier(supplier):
+    missing = [label for key, label in (
+        ("country", "paese"), ("address_street", "indirizzo"), ("address_city", "città"),
+    ) if not str(supplier.get(key) or "").strip()]
+    if missing:
+        return None, (f"Al fornitore '{supplier.get('name')}' (id {supplier.get('id')}) mancano: "
+                      f"{', '.join(missing)}. Completa l'anagrafica dal pannello e riprova."), []
+    return supplier, None, []
+
+
+def _entity_of_supplier(supplier):
+    """Supplier data to copy into a self-invoice. Not build_entity_from_client:
+    that one looks the SDI code up among the clients, where the same id is
+    another company."""
+    fields = ("id", "name", "vat_number", "tax_code", "address_street", "address_city",
+              "address_postal_code", "address_province", "country")
+    return {**{k: supplier[k] for k in fields if supplier.get(k)}, "ei_code": SELF_INVOICE_EI_CODE}
+
+
+def _self_invoices_since(year):
+    """Issued self-invoices dated from January 1st of `year`: (documents, truncated)."""
+    docs, truncated = _all_pages(
+        issued_api.list_issued_documents, company_id=COMPANY_ID, type="self_supplier_invoice",
+        q=f"date >= '{year}-01-01'", fieldset="detailed")
+    return [d.to_dict() for d in docs], truncated
+
+
+def _duplicate_self_invoice(documents, *, number, date, supplier, negative):
+    """The self-invoice that already integrates this supplier invoice, or None.
+    A credit note may carry the number of an invoice, hence the sign; a supplier
+    that restarts its numbering reuses a number after about a year, hence the
+    180 days. What cannot be read counts as a duplicate: a false alarm is solved
+    in the panel, a TD17 sent twice is not."""
+    for doc in documents:
+        total = get_total_from_doc(doc)
+        if total and (total < 0) != negative:
+            continue
+        entity = doc.get("entity") or {}
+        if not any(_same_text(entity.get(k), supplier.get(k)) for k in ("id", "vat_number", "name")):
+            continue
+        for other_number, other_date in _original_references(doc):
+            if _same_text(other_number, number) and _within_180_days(date, other_date):
+                return doc
+    return None
+
+
+def _within_180_days(date, iso_date):
+    try:
+        return abs((date - datetime.strptime(iso_date, "%Y-%m-%d").date()).days) < 180
+    except (TypeError, ValueError):
+        return True
+
+
+def _latest_numeration(documents):
+    """Numeration of the most recent self-invoice that has one, or None."""
+    numbered = [d for d in documents if d.get("numeration")]
+    latest = max(numbered, key=lambda d: (str(d.get("date") or ""), d.get("id") or 0), default={})
+    return latest.get("numeration")
 
 
 def _gross_of(doc):

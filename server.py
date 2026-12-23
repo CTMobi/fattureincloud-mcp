@@ -332,6 +332,187 @@ def _payment_entry(p):
     return entry
 
 
+# Fields of a stored `entity` that say nothing about who the supplier is: the
+# SDK model adds the first one to every entity it reads.
+_NOT_SUPPLIER_DATA = {"default_payment_terms_type", "created_at", "updated_at"}
+
+
+def _text_key(value):
+    """Letters and digits only, case-insensitive: `S.r.l.` and `SRL` are the
+    same key. A placeholder such as `-` has an empty one, like no value."""
+    return "".join(c for c in str(value or "") if c.isalnum()).casefold()
+
+
+def _same_vat_number(a, b):
+    """Two VAT numbers written in different ways. A country prefix is ignored
+    only when one side lacks it: `DE123` is `123`, but it is not `FR123`."""
+    a, b = _text_key(a), _text_key(b)
+    if not a or not b:
+        return False
+    return a == b or any(x[:2].isalpha() and x[2:] == y for x, y in ((a, b), (b, a)))
+
+
+def _same_supplier(a, b):
+    """Two `entity` payloads with the same name or the same VAT number."""
+    name = _text_key(a.get("name"))
+    return ((bool(name) and name == _text_key(b.get("name")))
+            or _same_vat_number(a.get("vat_number"), b.get("vat_number")))
+
+
+def _corrected_supplier(stored, name, vat_number):
+    """The `entity` to send for a corrected supplier, as (entity, removed
+    fields, error). The stored data (id, address, tax code) is kept while the
+    supplier is still the same company, and dropped when the call clearly names
+    another one. A doubtful call is refused: what is dropped cannot be rebuilt."""
+    stored = stored or {}
+    passed = {k: v for k, v in (("name", name), ("vat_number", vat_number)) if v is not None}
+    stored_name, stored_vat = _text_key(stored.get("name")), _text_key(stored.get("vat_number"))
+    same_name = bool(stored_name) and _text_key(name) == stored_name
+
+    if not stored_name and not stored_vat:
+        if name is None:
+            return None, [], ("Il documento non ha un fornitore: passa supplier_name, "
+                              "perché FattureInCloud lo richiede a ogni modifica.")
+        keep = False
+    elif not passed or same_name:
+        keep = True
+    elif not stored_vat:
+        keep = name is None
+    elif vat_number is None:
+        return None, [], ("supplier_name è diverso dal fornitore salvato: passa anche "
+                          "supplier_vat_number, uguale a quella salvata se l'azienda è la stessa, "
+                          "oppure quella nuova.")
+    elif _same_vat_number(vat_number, stored_vat):
+        keep = True
+    elif name is None:
+        return None, [], ("supplier_vat_number è diversa da quella salvata: passa anche "
+                          "supplier_name, uguale a quello salvato se l'azienda è la stessa, "
+                          "oppure quello nuovo.")
+    else:
+        keep = False
+
+    if keep:
+        return {**stored, **passed}, [], None
+    removed = sorted(k for k, v in stored.items()
+                     if k not in passed and k not in _NOT_SUPPLIER_DATA and _text_key(v))
+    if "id" in removed:
+        # left out, FIC keeps the link to the old supplier; the SDK drops a None
+        passed["id"] = 0
+    return passed, removed, None
+
+
+_CORRECTABLE_FIELDS = ("invoice_number", "supplier_name", "supplier_vat_number")
+
+
+def _correctable_values(doc):
+    """The three values `update_received_document` corrects, as stored."""
+    entity = doc.get("entity") or {}
+    return dict(zip(_CORRECTABLE_FIELDS, (
+        doc.get("invoice_number"), entity.get("name"), entity.get("vat_number"))))
+
+
+def _received_update_warnings(before, after, entity, wanted, removed):
+    """What a corrected received document carries that nobody asked for. FIC does
+    not document whether a PUT merges or replaces, so the document read back is
+    compared with the one read before. `before` and `after` are SDK models:
+    their to_dict() drops the read-only `attachment_url`. `entity` is the one
+    sent, `wanted` the values that had to change, `removed` the dropped fields."""
+    old, new = before.to_dict(), after.to_dict()
+    old_values, new_values = _correctable_values(old), _correctable_values(new)
+    old_entity, new_entity = old.get("entity") or {}, new.get("entity") or {}
+
+    def differ(a, b):
+        # FIC may fill in a zero, a false or an empty list where nothing was
+        return a != b and bool(a or b)
+
+    def supplier_differs(a, b):
+        return differ(a if _text_key(a) else None, b if _text_key(b) else None)
+
+    def installments(doc):
+        # the ids are left out: FIC may number the installments again
+        return [{k: v for k, v in _payment_entry(p).items() if k != "id"}
+                for p in doc.get("payments_list") or []]
+
+    not_saved, vat_untouched = [], False
+    for field, value in wanted.items():
+        stored = new_values[field]
+        if field != "supplier_vat_number":
+            saved = stored == value
+        else:
+            # FIC may store it in its own form, but a lost prefix is a difference
+            saved = _text_key(stored) == _text_key(value)
+            vat_untouched = saved and stored == old_values[field]
+        if not saved:
+            not_saved.append(field)
+
+    # FIC fills in "Italia" when no country is sent: neither the old supplier's
+    # data nor an unexplained change, but wrong for a foreign one
+    country = None if _text_key(entity.get("country")) else new_entity.get("country")
+    explained = {"country"} if country else set()
+
+    leftover = [k for k in removed if k not in explained and new_entity.get(k) == old_entity.get(k)]
+
+    changed = [f for f in ("supplier_name", "supplier_vat_number")
+               if f not in wanted and supplier_differs(old_values[f], new_values[f])]
+    # both sides: data nobody sent may show up, such as a link to the registry
+    others = (entity.keys() | new_entity.keys()) - _NOT_SUPPLIER_DATA - {"name", "vat_number"}
+    changed += [f"entity.{k}" for k in sorted(others - set(leftover))
+                if k not in explained and supplier_differs(entity.get(k), new_entity.get(k))]
+    elsewhere = {"entity", "payments_list", "updated_at", "attachment_token"} | wanted.keys()
+    changed += [k for k in sorted((old.keys() | new.keys()) - elsewhere)
+                if differ(old.get(k), new.get(k))]
+    if installments(old) != installments(new):
+        changed.append("payments_list")
+
+    warnings = []
+    if not_saved:
+        warnings.append(f"Non salvati come richiesto: {', '.join(not_saved)}.")
+    if vat_untouched:
+        warnings.append("supplier_vat_number è rimasta com'era: FattureInCloud può aver ignorato "
+                        "la modifica o aver riportato il valore alla sua forma.")
+    if leftover:
+        warnings.append(f"Dati del vecchio fornitore rimasti sul documento: {', '.join(leftover)}.")
+    if changed:
+        warnings.append(f"Cambiati senza che fosse richiesto: {', '.join(changed)}.")
+    if before.attachment_url and not after.attachment_url:
+        warnings.append("Il documento aveva un allegato e ora non ce l'ha più.")
+    if warnings:
+        warnings.append("Verifica il documento dal pannello FattureInCloud.")
+    if country:
+        warnings.append(f"Il paese del fornitore non era nella richiesta e sul documento risulta "
+                        f"{country}: se è sbagliato, correggilo dal pannello FattureInCloud.")
+    return warnings
+
+
+def _received_twin_warning(doc_id, doc_type, number, entity):
+    """Another received document with the same number and supplier, which may be
+    the same invoice recorded twice. It runs after the write, so it never raises."""
+    if not number:
+        return None
+    # the `q` syntax does not say how to escape these: a number must not be
+    # able to change the filter
+    if "'" in number or "\\" in number or not number.isprintable():
+        return ("Ricerca dei doppioni saltata: il numero contiene caratteri che il filtro di "
+                "FattureInCloud non accetta.")
+    try:
+        docs, truncated = _all_pages(
+            received_api.list_received_documents, company_id=COMPANY_ID, type=doc_type,
+            q=f"invoice_number = '{number}'", fieldset="detailed")
+        found = [d.to_dict() for d in docs]
+        twins = [f"ID {d.get('id')} del {d.get('date')}" for d in found
+                 if d.get("id") != doc_id and _same_text(d.get("invoice_number"), number)
+                 and _same_supplier(entity, d.get("entity") or {})]
+    except Exception as e:
+        print(f"[update_received_document] ricerca dei doppioni fallita: {e!r}", file=sys.stderr)
+        return "Ricerca dei doppioni non riuscita: controlla che la fattura non sia registrata due volte."
+    warnings = []
+    if twins:
+        warnings.append(f"Possibile doppia registrazione, stesso numero e stesso fornitore: {', '.join(twins)}.")
+    if truncated:
+        warnings.append("Ricerca dei doppioni incompleta: i documenti con questo numero sono troppi.")
+    return " ".join(warnings) or None
+
+
 def _payment_terms_of(doc):
     """Stored payment terms of a document's first installment."""
     return ((doc.get("payments_list") or [{}])[0] or {}).get("payment_terms") or {}
@@ -1698,6 +1879,30 @@ async def list_tools():
                 "required": ["supplier_name", "amount_net"]
             },
             annotations=_ann(),
+        ),
+        Tool(
+            name="update_received_document",
+            description=(
+                "Corregge numero fattura, nome e partita IVA del fornitore di un documento ricevuto "
+                "già registrato, senza toccare importi, righe e rate. Rifiuta i documenti arrivati "
+                "dallo SDI e quelli bloccati. Quando cambia il nome passare anche la partita IVA, "
+                "uguale o nuova: dice se il fornitore è un altro, e in quel caso id, indirizzo e altri "
+                "dati del vecchio si perdono e FattureInCloud mette Italia come paese. Se la risposta riporta un warning, riferirlo all'utente. "
+                "IMPORTANTE: Chiedere sempre conferma all'utente prima di eseguire."
+            ),
+            inputSchema={
+                "type": "object",
+                "properties": {
+                    "document_id": {"type": "integer", "description": "ID del documento ricevuto"},
+                    "invoice_number": {"type": "string", "minLength": 1, "description": "Numero della fattura del fornitore, salvato così com'è salvo gli spazi ai bordi"},
+                    "supplier_name": {"type": "string", "minLength": 1, "description": "Ragione sociale del fornitore, come sulla fattura"},
+                    "supplier_vat_number": {"type": "string", "minLength": 1, "description": "Partita IVA o identificativo fiscale estero del fornitore"}
+                },
+                "required": ["document_id"]
+            },
+            # another supplier drops the old one's id, address and tax code,
+            # which this server cannot reconstruct
+            annotations=_ann(destructive=True, idempotent=True),
         ),
     ]
 
@@ -3172,6 +3377,97 @@ async def call_tool(name: str, arguments: dict) -> list[TextContent]:
             else:
                 result["warning"] = ("Il documento creato non riporta scadenze: verifica il "
                                      "pagamento dal pannello FattureInCloud.")
+            return [TextContent(type="text", text=json.dumps(result, indent=2, ensure_ascii=False))]
+
+        elif name == "update_received_document":
+            doc_id = arguments["document_id"]
+            wanted = {}
+            for field in _CORRECTABLE_FIELDS:
+                value = arguments.get(field)
+                if value is None:
+                    continue
+                # before the strip: a line break or an invisible character comes
+                # from a bad paste, and would be saved without anyone seeing it
+                if not isinstance(value, str) or not value.isprintable() or not _text_key(value):
+                    return _error(f"{field} non valido: serve un testo con almeno una lettera o "
+                                  "una cifra, senza a capo, tabulazioni o caratteri invisibili.")
+                wanted[field] = value.strip()
+            if not wanted:
+                return _error(f"Nessun campo da correggere: passa almeno uno tra "
+                              f"{', '.join(_CORRECTABLE_FIELDS)}.")
+
+            before_doc = received_api.get_received_document(
+                company_id=COMPANY_ID, document_id=doc_id, fieldset="detailed"
+            ).data
+            before = before_doc.to_dict()
+            # absent is refused too: when in doubt nothing is written
+            if before.get("e_invoice") is not False:
+                return _error(
+                    f"Il documento {doc_id} è arrivato dallo SDI: numero e fornitore vengono "
+                    "dalla fattura elettronica e non si correggono." if before.get("e_invoice") else
+                    f"L'API non riporta e_invoice per il documento {doc_id}: non si può escludere "
+                    "che arrivi dallo SDI, quindi non viene modificato."
+                )
+            if before.get("locked"):
+                return _error(f"Il documento {doc_id} è bloccato in FattureInCloud: non si può modificare.")
+            entity, removed, supplier_error = _corrected_supplier(
+                before.get("entity"), wanted.get("supplier_name"), wanted.get("supplier_vat_number"))
+            if supplier_error:
+                return _error(supplier_error)
+
+            old = _correctable_values(before)
+            changed = [f for f, value in wanted.items() if value != old[f]]
+            result = {"success": True, "id": doc_id, "type": _enum_value(before.get("type")), "changes": {}}
+            if not changed:
+                result["message"] = f"Documento ricevuto {doc_id} già corretto: nessuna modifica."
+                return [TextContent(type="text", text=json.dumps(result, indent=2, ensure_ascii=False))]
+
+            # `type` and `entity` go in every PUT: the SDK defaults the first,
+            # the API requires the second. items_list is left out, like set_payment
+            data = {"type": result["type"], "entity": entity}
+            if before.get("payments_list"):
+                data["payments_list"] = [_payment_entry(p) for p in before["payments_list"]]
+            if "invoice_number" in changed:
+                data["invoice_number"] = wanted["invoice_number"]
+            received_api.modify_received_document(
+                company_id=COMPANY_ID, document_id=doc_id,
+                modify_received_document_request={"data": data}
+            )
+
+            # the write happened: from here on nothing may report a failure
+            warnings = []
+            # what the duplicates are searched with: the values sent, until the
+            # read back says what was stored
+            searched = (data.get("invoice_number", old["invoice_number"]), entity)
+            try:
+                after_doc = received_api.get_received_document(
+                    company_id=COMPANY_ID, document_id=doc_id, fieldset="detailed"
+                ).data
+                after = after_doc.to_dict()
+                new = _correctable_values(after)
+                searched = (new["invoice_number"], after.get("entity") or {})
+                warnings += _received_update_warnings(
+                    before_doc, after_doc, entity, {f: wanted[f] for f in changed}, removed)
+                result["changes"] = {f: {"old": old[f], "new": new[f]} for f in changed}
+            except Exception as e:
+                print(f"[{name}] rilettura fallita dopo la scrittura: {e!r}", file=sys.stderr)
+                result["changes"] = {f: {"old": old[f], "requested": wanted[f]} for f in changed}
+                warnings.append("Modifica inviata, ma la rilettura del documento è fallita: verifica "
+                                "dal pannello FattureInCloud che cosa è stato salvato.")
+            old_vat, new_vat = old["supplier_vat_number"], entity.get("vat_number")
+            kept = [k for k in ("id", "tax_code") if entity.get(k)]
+            if kept and _text_key(old_vat) and not _same_vat_number(old_vat, new_vat):
+                warnings.append("La partita IVA è cambiata ma il nome no, quindi sono rimasti i dati del "
+                                f"fornitore salvato ({', '.join(kept)}): verifica che sia la stessa azienda "
+                                "e che siano ancora giusti.")
+            twin_warning = _received_twin_warning(doc_id, result["type"], *searched)
+            if twin_warning:
+                warnings.append(twin_warning)
+            if removed:
+                result["removed_supplier_fields"] = removed
+            result["message"] = f"Documento ricevuto {doc_id} aggiornato: {', '.join(changed)}."
+            if warnings:
+                result["warning"] = " ".join(warnings)
             return [TextContent(type="text", text=json.dumps(result, indent=2, ensure_ascii=False))]
 
         else:

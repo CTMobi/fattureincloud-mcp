@@ -1,5 +1,9 @@
 # Changelog
 
+## v2.5.0
+
+- NEW: `update_received_document` corrects the supplier's invoice number, name and VAT number on a received document, without touching amounts, line items or installments. When name and VAT number show that the supplier is another company, the previous one's id, address and tax code are dropped and listed in `removed_supplier_fields`; a doubtful call is refused. FattureInCloud sets the country to `Italia` when none is sent, and a `warning` says so. Documents received through SDI and locked ones are refused. The document is read back after the write, and a `warning` reports anything that differs from the request, any other field that changed and possible duplicates.
+
 ## v2.4.0
 
 - NEW: `create_self_invoice` drafts a TD17 self-invoice from a registered expense or supplier credit note, and never sends it. It takes the supplier's address from the registry, the numeration from the latest self-invoice and the original invoice from the expense, or from the arguments. VAT defaults to 22%: when several 22% types are active and none is the default, it uses the one of the latest TD17 at 22%, and the answer reports its `vat_id`. A credit note, or a negative expense, gives a TD17 with negative amounts. It refuses a supplier invoice that already has a self-invoice, or may have one that names no invoice, a document with VAT or not in euro, an Italian supplier, which the SDI discards on a TD17 (error 00473), and one without country, address or city. After the creation it reads the XML back: a `warning` means the draft must not be sent. The token needs `issued_documents.self_invoices:a` and `entity.suppliers:r`.

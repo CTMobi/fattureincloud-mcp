@@ -12,7 +12,7 @@ MCP server that connects Claude (Desktop, Code, or any MCP client) to **FattureI
 
 > ⚠️ **Unofficial integration.** Not affiliated with, endorsed by, or sponsored by TeamSystem S.p.A., owner of the FattureInCloud trademark. The trademark is used here for descriptive purposes only.
 
-## Features (26 tools)
+## Features (27 tools)
 
 | Tool | Description |
 |------|-------------|
@@ -37,6 +37,7 @@ MCP server that connects Claude (Desktop, Code, or any MCP client) to **FattureI
 | `list_received_documents` | List supplier documents (one page of 100, see `truncated` and `page`; exposes `cost_center` when present) |
 | `get_received_document` | Full detail of a received document by ID |
 | `create_received_document` | Create a passive document / expense (optional `invoice_number`, the supplier's own number; optional `cost_center`; `paid_date` / `payment_account` to register the payment in the same call) |
+| `update_received_document` | Correct the invoice number, supplier name or supplier VAT number of a received document; refuses those received through SDI and locked ones |
 | `list_cost_centers` | List configured cost / revenue centers |
 | `list_payment_accounts` | List configured payment accounts (banks, cash, cards) |
 | `set_payment` | Register / clear a payment on an issued or received document; refuses self-invoices |
@@ -165,6 +166,37 @@ set_payment(document_id, document_type="issued"|"received", status="paid"|"not_p
 FattureInCloud documents neither behaviour — the API reference and the OpenAPI spec say only *"Modifies the specified document."* and mark no field required. The one place the semantics are stated is the request body of `modifyClient` / `modifySupplier` (*"First level parameters are managed in delta mode"*), and it was never extended to documents. FIC staff describe the modify calls as a merge on the company's own forum ([discussion 295](https://github.com/fattureincloud/api/discussions/295)) and prescribe exactly this payments-only shape for marking an invoice paid ([discussion 239](https://github.com/fattureincloud/api/discussions/239)), with the array caveat above stated in [discussion 427](https://github.com/fattureincloud/api/discussions/427). None of that is a versioned guarantee, so `set_payment` checks the document the API returns instead of reporting a clean success over one that lost its content. A response whose `payments_list` comes back **explicitly empty** is refused — the installments were written and the document does not carry them, which is the one case where the tool answers `success: false` after a write, and what you need to know before retrying. A response that does not report the schedule at all, or that comes back without the counterparty it had — the client on an issued document, the supplier on a received one — or without its line items, carries a `warning` for each — the one on the schedule says the installments shown are the ones sent, not the ones read back.
 
 `update_document` refuses any edit that would rewrite the payment schedule. A registered payment on a single installment whose total would change has to be cleared with `set_payment` first — rewriting it would report cash that was never collected. An installment plan cannot be rebuilt through the API at all (flattening a 30/60/90 plan into one due date is a loss that cannot be undone), so it has to be changed in FattureInCloud. Edits that leave the schedule alone — subject, line descriptions, a new due date on a single installment, or re-sending values that did not actually change — keep working. A recomputed due date follows the document's payment terms: under `end_of_month` (fine mese) the days are counted from the document date and the result moved to the last day of the month reached. FattureInCloud does not document the rule; this is the reading its own fix note for "30 giorni fine mese" implies, and it sits in one function should a live check show the other convention.
+
+## Correcting a received document
+
+`update_received_document` corrects an expense recorded before its invoice arrived, typically from a card statement: the supplier's invoice number, name and VAT number. Amounts, date, line items and installments are not touched, and the supplier registry is not updated.
+
+```
+update_received_document(document_id, invoice_number?, supplier_name?, supplier_vat_number?)
+```
+
+At least one field is required. An empty value, or one with line breaks or invisible characters, is refused. So are documents received through SDI (their data comes from the e-invoice) and locked ones.
+
+**Same supplier or another one.** The rest of the supplier data (registry id, address, tax code) is kept when the supplier is the same company and dropped when it is another one. Names and VAT numbers are compared on letters and digits only, so `S.r.l.` and `SRL` match; a country prefix is ignored when only one side has it.
+
+| On the document | In the call | Result |
+| --- | --- | --- |
+| VAT number | same VAT number, or same name | other data kept |
+| VAT number | both name and VAT number differ | other data dropped |
+| VAT number | only one of the two, and it differs | refused: pass the other one too |
+| name, no VAT number | same name, or only a VAT number | other data kept |
+| name, no VAT number | different name | other data dropped |
+| no supplier | anything without a name | refused: pass `supplier_name` |
+
+FattureInCloud keeps the link to the registry entry when a request leaves `entity.id` out, so for another supplier the tool sends `id: 0`, which removes it. It also sets the country to `Italia` when none is sent. The tool has no country argument: a `warning` gives the country found on the document, to be corrected in FattureInCloud for a foreign supplier.
+
+The document is read back after the write. In the response:
+
+- `changes` has the `old` and `new` value of each corrected field, `new` being what FattureInCloud stored. If the read back fails it carries `requested` instead of `new`.
+- `removed_supplier_fields` lists the data of the previous supplier that was dropped.
+- `warning` reports what to check: a value not saved as requested, data of the previous supplier still there, any other field that changed, a lost attachment, a country nobody sent, a registry id or tax code kept although the VAT number changed (same name), or another received document of the same type with the same number and supplier.
+
+FattureInCloud does not document what a partial write leaves alone. On 2026-12-23 this was checked on a live account, with throwaway documents: a request without `items_list` left the line item as it was, and installments (one of them paid from an account), attachment and registry entry did not change either.
 
 ## Cost / Revenue Centers
 

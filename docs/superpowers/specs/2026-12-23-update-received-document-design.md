@@ -1,6 +1,6 @@
 # `update_received_document`: correggere numero e fornitore di un ricevuto
 
-Design breve per la issue 22. In attesa di approvazione. Basato su `main-ctmobi` a `276c33e`.
+Design breve per la issue 22. In attesa di approvazione. Basato su `main-ctmobi` a `63b40aa`.
 
 ## Perché
 
@@ -110,7 +110,9 @@ riletto), `removed_supplier_fields` se ce ne sono, `message` ed eventuale `warni
 
 Il `warning` raccoglie:
 
-- campi richiesti che il documento riletto non riporta come inviati;
+- campi richiesti che il documento riletto non riporta come inviati. Numero e nome si
+  confrontano esatti. La partita IVA si confronta con le regole di sopra, perché FIC potrebbe
+  salvarla in un'altra forma; se però doveva cambiare ed è rimasta identica a prima, si segnala;
 - dati del vecchio fornitore rimasti sul documento;
 - ogni altro campo diverso da prima: tipo, importi, data, descrizione, categoria, centro di
   costo, righe, rate (senza contare gli `id` delle rate e `updated_at`);
@@ -191,6 +193,8 @@ Ogni test di scrittura controlla anche il corpo inviato, non solo la risposta.
   segnalato; con apostrofo, `\` o caratteri di controllo nel numero la ricerca non parte.
 - `warning`: righe sparite, importo cambiato, vecchio fornitore rimasto, allegato perso,
   doppione, ricerca fallita.
+- Partita IVA riletta in un'altra forma (maiuscole, spazi), o ripassata uguale a quella salvata:
+  nessun `warning`. Doveva cambiare, anche solo nella forma, ed è rimasta identica: `warning`.
 - Rilettura fallita: `success: true`, `warning`, `requested` al posto di `new`.
 
 ## File toccati

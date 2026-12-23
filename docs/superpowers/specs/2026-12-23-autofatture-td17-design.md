@@ -295,8 +295,8 @@ nome file, eventuale errore di importazione. Comprende le fatture passive normal
 - `send_to_sdi` su un'autofattura: XML con codice o riferimento diversi da quelli salvati,
   rifiutato; autofattura del pannello con un altro codice e senza `ei_raw`, inviata.
 - `set_payment` su un ricevuto `self_invoice`: rifiutato, nessuna scrittura.
-- `pending_id`: `amount_net` o `amount_vat` passati insieme, rifiutati; `paid_date` su una rata unica con
-  ritenuta ne conserva l'importo; su più rate è rifiutato.
+- `pending_id`: `amount_net` o `amount_vat` passati insieme, rifiutati; `paid_date` su una
+  rata unica con ritenuta ne conserva l'importo; su più rate è rifiutato.
 - Prova dal vivo prima di usarlo sulle altre: una bozza sola, su una spesa di importo
   piccolo, confrontata campo per campo con un'autofattura del pannello. Poi un invio, e
   si attende l'esito SDI. Ogni scrittura la conferma l'utente.

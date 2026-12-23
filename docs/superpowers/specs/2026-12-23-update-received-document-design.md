@@ -160,6 +160,16 @@ In sola lettura, con le credenziali nell'ambiente dell'utente, su due documenti 
 Su entrambi si guarda anche se arriva `locked`. Si legge con l'SDK, perché
 `get_received_document` non riporta quei due campi.
 
+**Esito (2026-12-23).** Letto un campione di spese recenti, invece di due documenti scelti a
+mano: elenco `detailed`, poi il dettaglio di una spesa per tipo.
+
+- `e_invoice` è sempre esplicito, vero o falso, mai assente: la regola sui rifiuti resta.
+- `locked` arriva sempre, `false` su tutto il campione. Come si presenta un documento bloccato
+  non si è visto.
+- `ei_reception_date` manca ovunque, anche dove `e_invoice` è vero: non serve a riconoscere un
+  documento dello SDI. Che `e_invoice` vero voglia dire "arrivato dallo SDI" si basa sulla
+  specifica ("Received document is an e-invoice"), non su un confronto con il pannello.
+
 ## Prova vera, prima del merge
 
 Si esegue dal checkout del branch, con le credenziali FIC nell'ambiente dell'utente. Il

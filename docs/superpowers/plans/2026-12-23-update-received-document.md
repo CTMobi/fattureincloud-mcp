@@ -59,7 +59,7 @@ Verificati sulla versione in `uv.lock`. Per questo i test usano `ReceivedDocumen
 
 **Files:** Modify: spec, sezione "Lettura preliminare, prima del codice".
 
-- [ ] **Step 1: L'utente sceglie due documenti**, uno arrivato dallo SDI e uno inserito a mano, e lancia nel suo terminale, con `FIC_ACCESS_TOKEN` e `FIC_COMPANY_ID` nell'ambiente. È sola lettura e non stampa dati del documento:
+- [x] **Step 1: L'utente sceglie due documenti**, uno arrivato dallo SDI e uno inserito a mano, e lancia nel suo terminale, con `FIC_ACCESS_TOKEN` e `FIC_COMPANY_ID` nell'ambiente. È sola lettura e non stampa dati del documento:
 
 ```bash
 uv run --frozen python -c "
@@ -72,9 +72,9 @@ for i in map(int, sys.argv[1:]):
 
   Atteso: `e_invoice True` sul primo, `e_invoice False` sul secondo. `None` vuol dire assente.
 
-- [ ] **Step 2: Scrivere l'esito nella spec**, senza id. Se sul documento manuale `e_invoice` è `None`, fermarsi: la regola sui rifiuti si rivede con l'utente.
+- [x] **Step 2: Scrivere l'esito nella spec**, senza id. Se sul documento manuale `e_invoice` è `None`, fermarsi: la regola sui rifiuti si rivede con l'utente.
 
-- [ ] **Step 3: Commit** — `docs: esito della lettura preliminare per update_received_document (#22)`
+- [x] **Step 3: Commit** — `docs: esito della lettura preliminare per update_received_document (#22)`
 
 ---
 

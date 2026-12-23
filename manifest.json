@@ -2,7 +2,7 @@
   "manifest_version": "0.4",
   "name": "fattureincloud",
   "display_name": "FattureInCloud",
-  "version": "2.3.0",
+  "version": "2.4.0",
   "description": "Manage your FattureInCloud account from Claude: invoices, e-invoicing (SDI), clients, payments, cost / revenue centers, and supplier documents.",
   "long_description": "FattureInCloud is the leading Italian SaaS for electronic invoicing. Italy mandates B2B/B2C e-invoicing through the Sistema di Interscambio (SDI) — this community-built MCP server brings AI-assisted billing to that compliance-driven workflow. Read and write operations are supported across invoices, credit notes, proformas, received documents, clients, and cost / revenue centers, plus a yearly financial dashboard. API calls go directly from the user's machine to FattureInCloud's API. The only other network calls are a check of the latest GitHub release of this extension, which sends no account data and can be turned off, and the one-time download of its Python dependencies from PyPI at install. This is an unofficial integration. Not affiliated with, endorsed by, or sponsored by TeamSystem S.p.A., owner of the FattureInCloud trademark.",
   "author": {
@@ -81,8 +81,8 @@
   },
 
   "tools": [
-    {"name": "list_invoices", "description": "List issued documents (invoices / credit notes / proformas) for a year, with optional month, type, and free-text query filters, with payment status per document."},
-    {"name": "get_invoice", "description": "Get full detail of a single document by ID (invoice, credit note, or proforma)."},
+    {"name": "list_invoices", "description": "List issued documents (invoices / credit notes / proformas / self-invoices) for a year, with optional month, type, and free-text query filters, with payment status per document."},
+    {"name": "get_invoice", "description": "Get full detail of a single document by ID (invoice, credit note, proforma or self-invoice), with its numeration and e-invoice attributes."},
     {"name": "get_pdf_url", "description": "Return the PDF URL and the FattureInCloud web link for a document."},
     {"name": "list_clients", "description": "List clients with optional name / VAT filter."},
     {"name": "get_company_info", "description": "Get info about the connected FattureInCloud company."},
@@ -91,12 +91,13 @@
     {"name": "create_invoice", "description": "Create a draft invoice with automatic SDI code lookup. Optional revenue_center."},
     {"name": "create_credit_note", "description": "Create a draft credit note. Positive amounts in input, negated automatically. Optional revenue_center."},
     {"name": "create_proforma", "description": "Create a draft proforma (cannot be sent to SDI). Optional revenue_center."},
+    {"name": "create_self_invoice", "description": "Create a draft TD17 self-invoice (reverse charge on services bought abroad) from a registered expense or supplier credit note. Never sends it. Refuses duplicates and checks the generated XML."},
     {"name": "convert_proforma_to_invoice", "description": "Convert a proforma into a draft electronic invoice. By default the source proforma is deleted (set keep_proforma=true to retain it)."},
-    {"name": "update_document", "description": "Partial update of a draft document (invoice / credit note / proforma). Only fields passed are changed. Fails if the document was already sent to SDI, or if the edit would rewrite the payment schedule: documents with several installments, or with a registered payment whose total would change."},
+    {"name": "update_document", "description": "Partial update of a draft document (invoice / credit note / proforma). Only fields passed are changed. Fails if the document was already sent to SDI, or if the edit would rewrite the payment schedule: documents with several installments, or with a registered payment whose total would change. Refuses self-invoices."},
     {"name": "duplicate_invoice", "description": "Duplicate an invoice with a new date, optional payment-days override, and optional description text replacements. Invoices only: copying a proforma means convert_proforma_to_invoice with keep_proforma."},
     {"name": "delete_invoice", "description": "Delete a draft document. Irreversible."},
-    {"name": "send_to_sdi", "description": "Send an invoice or credit note to the Italian Sistema di Interscambio (SDI). Irreversible."},
-    {"name": "get_invoice_status", "description": "Read the e-invoice / SDI status of a document."},
+    {"name": "send_to_sdi", "description": "Verify the e-invoice XML, then send an invoice, credit note or self-invoice to the Italian Sistema di Interscambio (SDI). Irreversible."},
+    {"name": "get_invoice_status", "description": "Read the e-invoice / SDI status of a document, with the reason when it was refused."},
     {"name": "send_email", "description": "Send a courtesy copy of a document by email. Requires the FIC_SENDER_EMAIL env var."},
     {"name": "list_received_documents", "description": "List received (supplier) documents — expenses or received credit notes — for a year, with optional month and free-text query, with payment status per document."},
     {"name": "get_situation", "description": "Yearly financial dashboard: net revenue (invoices minus credit notes), collected, outstanding, costs, margin. Optional client filter. Reads at most 10 pages per list; past that the answer is flagged partial."},
@@ -105,7 +106,7 @@
     {"name": "get_received_document", "description": "Get full detail of a single received document by ID."},
     {"name": "create_received_document", "description": "Create a received document (expense or received credit note) with supplier, amounts, optional supplier invoice number, category and description, and optional cost_center. Creates a single installment for net + VAT, due on the document date or due_date; with paid_date (and optionally payment_account) the installment is registered as already paid."},
     {"name": "list_payment_accounts", "description": "List the payment accounts configured in FattureInCloud (banks, cash, cards). Provides the ids and names accepted by set_payment."},
-    {"name": "set_payment", "description": "Register or clear a payment on a document: an incasso on an issued document, a pagamento on a received one. Works on documents already sent to SDI. Documents with multiple installments require payment_index (0-based) or \"all\"."}
+    {"name": "set_payment", "description": "Register or clear a payment on a document: an incasso on an issued document, a pagamento on a received one. Works on documents already sent to SDI. Documents with multiple installments require payment_index (0-based) or \"all\". Refuses self-invoices."}
   ],
 
   "compatibility": {

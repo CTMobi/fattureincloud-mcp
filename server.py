@@ -13,14 +13,16 @@ import json
 import os
 import sys
 import traceback
+import xml.etree.ElementTree as ET
 from datetime import datetime, timedelta
 
 import fattureincloud_python_sdk as fic
-from fattureincloud_python_sdk.exceptions import ApiException
+from fattureincloud_python_sdk.exceptions import ApiException, NotFoundException
 from fattureincloud_python_sdk.api.issued_documents_api import IssuedDocumentsApi
 from fattureincloud_python_sdk.api.issued_e_invoices_api import IssuedEInvoicesApi
 from fattureincloud_python_sdk.api.received_documents_api import ReceivedDocumentsApi
 from fattureincloud_python_sdk.api.clients_api import ClientsApi
+from fattureincloud_python_sdk.api.suppliers_api import SuppliersApi
 from fattureincloud_python_sdk.api.companies_api import CompaniesApi
 from fattureincloud_python_sdk.api.info_api import InfoApi
 
@@ -49,6 +51,23 @@ MAX_PAGES = 10
 # ReceivedDocumentType, from the official OpenAPI spec
 RECEIVED_DOCUMENT_TYPES = ("expense", "passive_credit_note", "passive_delivery_note", "self_invoice")
 
+# Fatture in Cloud's own SDI code, the same for all its customers: the recipient
+# of a self-invoice is the company itself, not the supplier it is made out to.
+SELF_INVOICE_EI_CODE = "M5UXCR1"
+# The rest of what the panel puts in its own TD17, read on real ones.
+SELF_INVOICE_TAX_REGIME = "RF01"
+# FIC allows ordinary codes too (TD01, TD04, TD24...) on a self_supplier_invoice:
+# only these name the supplier as the seller. Not TD21: there the seller is the
+# company itself, and the SDI discards any other (error 00472).
+SELF_INVOICE_CODES = ("TD16", "TD17", "TD18", "TD19", "TD20", "TD22", "TD23", "TD28", "TD29")
+# Codes the SDI discards (error 00473) when the supplier's country is IT.
+FOREIGN_SUPPLIER_CODES = ("TD17", "TD18", "TD19", "TD28")
+# Seconds per attempt: the SDK has no limit of its own, and its HTTP client
+# tries four times, so an e-invoice check can last a minute.
+EI_CHECK_TIMEOUT = 15
+SELF_INVOICE_PAYMENT_METHOD = "MP05"
+SELF_INVOICE_DESCRIPTION = "integrazione/autofattura per acquisto servizi dall'estero"
+
 ACCESS_TOKEN = os.getenv("FIC_ACCESS_TOKEN", "")
 COMPANY_ID = int(os.getenv("FIC_COMPANY_ID", "0"))
 SENDER_EMAIL = os.getenv("FIC_SENDER_EMAIL", "")
@@ -61,6 +80,7 @@ issued_api = IssuedDocumentsApi(api_client)
 einvoice_api = IssuedEInvoicesApi(api_client)
 received_api = ReceivedDocumentsApi(api_client)
 clients_api = ClientsApi(api_client)
+suppliers_api = SuppliersApi(api_client)
 companies_api = CompaniesApi(api_client)
 info_api = InfoApi(api_client)
 
@@ -242,9 +262,12 @@ def _payment_status(p):
 
 # Documents whose installments are not a receivable or a payable: a quote, an
 # order or a delivery note is not collected, and a proforma becomes an invoice.
+# A self-invoice, issued or registered, integrates a supplier invoice that is
+# paid on its own document.
 _NOT_RECEIVABLE_TYPES = {
     "proforma", "quote", "order", "delivery_note", "work_report",
     "supplier_order", "passive_delivery_note",
+    "self_supplier_invoice", "self_invoice",
 }
 
 
@@ -252,9 +275,9 @@ def _payment_summary(doc):
     """Payment state of one listed document: payment_status, due_date of the
     first open installment, outstanding amount. A reversed installment counts
     as open, as in get_situation; amounts are magnitudes because credit notes
-    may store them negative. A proforma (or quote, order, delivery note) is
-    not a receivable, and a document without installments has nothing to
-    report: both give nulls."""
+    may store them negative. A proforma (or quote, order, delivery note,
+    self-invoice) is not a receivable, and a document without installments has
+    nothing to report: both give nulls."""
     payments = doc.get("payments_list") or []
     if not payments or _enum_value(doc.get("type")) in _NOT_RECEIVABLE_TYPES:
         return {"payment_status": None, "due_date": None, "outstanding": None}
@@ -366,14 +389,15 @@ def _all_pages(api_call, *, max_pages=MAX_PAGES, **kwargs):
     call is not a year of documents. Follow `last_page` instead of reporting a
     partial total, but stop at `max_pages`: a caller that reads four lists would
     otherwise make dozens of sequential requests against a rate-limited API.
-    `last_page` is read once — a document created while paging shifts the pages,
-    which an annual dashboard tolerates. Returns (docs, truncated)."""
-    response = api_call(per_page=100, page=1, **kwargs)
-    docs = list(response.data or [])
-    pages = _page_count(response)
-    for page in range(2, min(pages, max_pages) + 1):
-        page_response = api_call(per_page=100, page=page, **kwargs)
-        docs.extend(page_response.data or [])
+    `last_page` is read again on every page: a document created while paging can
+    push the last one onto a new page. The shift can also list one twice, which
+    an annual dashboard tolerates. Returns (docs, truncated)."""
+    docs, page, pages = [], 0, 1
+    while page < min(pages, max_pages):
+        page += 1
+        response = api_call(per_page=100, page=page, **kwargs)
+        docs.extend(response.data or [])
+        pages = max(pages, _page_count(response))
     return docs, pages > max_pages
 
 
@@ -473,6 +497,265 @@ def _ei_data_of(doc, default_payment_method=None):
     return ei_data
 
 
+def _failure_reason(e):
+    """One line on why a call failed, with FIC's own message when there is one:
+    a missing permission is not solved by trying again. As in call_tool, the text
+    of any other exception can carry local paths and goes to stderr only."""
+    if not isinstance(e, ApiException):
+        print("".join(traceback.format_exception(e)), file=sys.stderr)
+        return f"{type(e).__name__}, il dettaglio è nel log del server"
+    return " ".join(str(x) for x in (type(e).__name__, e.status, e.reason, e.body or e.data) if x)
+
+
+def _verify_e_invoice(document_id):
+    """FIC's own check of the e-invoice XML. Returns (valid, errors): True;
+    False with what to correct; None, with the reason, when there is no
+    verdict. Never raises: a caller that has just created the document must
+    still report it."""
+    try:
+        response = einvoice_api.verify_e_invoice_xml(
+            company_id=COMPANY_ID, document_id=document_id, _request_timeout=EI_CHECK_TIMEOUT)
+        success = response.data.success
+    except ApiException as e:
+        if e.status == 422:
+            return False, _xml_errors_of(e)
+        return None, [_failure_reason(e)]
+    except Exception as e:
+        return None, [_failure_reason(e)]
+    if success is True:
+        return True, []
+    if success is False:
+        return False, ["FattureInCloud segnala un XML non valido, senza dettagli."]
+    return None, ["La verifica ha risposto senza un esito."]
+
+
+def _xml_errors_of(refusal):
+    """Errors carried by a 422 of the XML check. The spec declares two places
+    for them, `error.validation_result` and `extra`."""
+    data = getattr(refusal, "data", None)
+    error = getattr(data, "error", None)
+    errors = (getattr(getattr(error, "validation_result", None), "xml_errors", None)
+              or getattr(getattr(data, "extra", None), "errors", None))
+    return list(errors or [getattr(error, "message", None) or refusal.body or "Nessun dettaglio."])
+
+
+def _read_e_invoice_xml(document_id):
+    """What the e-invoice XML declares: document code, supplier's country, linked
+    invoices as (number, date), signed taxable amount and VAT. Raises when the
+    XML cannot be downloaded or parsed."""
+    root = ET.fromstring(einvoice_api.get_e_invoice_xml(
+        company_id=COMPANY_ID, document_id=document_id, _request_timeout=EI_CHECK_TIMEOUT))
+    # {*}: the root is namespaced, its children are not
+    references = [
+        ((n.findtext("{*}IdDocumento") or "").strip(),
+         (n.findtext("{*}Data") or "").strip()[:10] or None)
+        for n in root.iterfind(".//{*}DatiFattureCollegate")
+    ]
+    return {
+        "td_code": (root.findtext(".//{*}DatiGeneraliDocumento/{*}TipoDocumento") or "").strip() or None,
+        "supplier_country": (root.findtext(
+            ".//{*}CedentePrestatore/{*}DatiAnagrafici/{*}IdFiscaleIVA/{*}IdPaese") or "").strip(),
+        "references": [r for r in references if r[0]],
+        "taxable": round(sum(float(n.text) for n in root.iterfind(
+            ".//{*}DatiRiepilogo/{*}ImponibileImporto")), 2),
+        "tax": round(sum(float(n.text) for n in root.iterfind(
+            ".//{*}DatiRiepilogo/{*}Imposta")), 2),
+    }
+
+
+def _rejection_reason(document_id):
+    """Why the SDI or the client refused a document, or None when FIC has no
+    reason: the document has just been read, so a 404 is about the reason."""
+    try:
+        reason = einvoice_api.get_e_invoice_rejection_reason(
+            company_id=COMPANY_ID, document_id=document_id).data
+    except NotFoundException:
+        return None
+    if reason is None:
+        return None
+    fields = reason.to_dict()
+    return {k: str(fields[k]) if fields.get(k) else None
+            for k in ("code", "reason", "solution", "date")}
+
+
+def _ei_general_data(doc):
+    """`DatiGenerali` of the raw e-invoice attributes, {} when absent."""
+    node = doc.get("ei_raw")
+    for key in ("FatturaElettronicaBody", "DatiGenerali"):
+        node = node.get(key) if isinstance(node, dict) else None
+    return node if isinstance(node, dict) else {}
+
+
+def _original_references(doc):
+    """The supplier invoices a self-invoice integrates, as (number, ISO date or
+    None). The panel stores them in `ei_raw`, not in `ei_data.invoice_number`,
+    and one document can link several."""
+    linked = _ei_general_data(doc).get("DatiFattureCollegate") or []
+    return [
+        (str(r["IdDocumento"]).strip(), str(r.get("Data") or "").strip()[:10] or None)
+        for r in (linked if isinstance(linked, list) else [linked])
+        if isinstance(r, dict) and str(r.get("IdDocumento") or "").strip()
+    ]
+
+
+def _stored_td_code(doc):
+    """TD code in the raw e-invoice attributes of the document, or None."""
+    return (_ei_general_data(doc).get("DatiGeneraliDocumento") or {}).get("TipoDocumento")
+
+
+def _self_invoice_xml_error(doc, xml):
+    """Why a self-invoice must not be sent, or None. FIC's check looks at the
+    format: it passes a TD01, or a TD17 that names no original invoice."""
+    code = xml["td_code"]
+    stored = _stored_td_code(doc)
+    if code not in SELF_INVOICE_CODES:
+        return f"l'XML ha codice {code or 'assente'}, che non è di un'autofattura da fornitore"
+    if stored and code != stored:
+        return f"l'XML ha codice {code}, il documento {stored}"
+    if code in FOREIGN_SUPPLIER_CODES and xml["supplier_country"] == "IT":
+        return f"l'XML ha un fornitore italiano, che lo SDI scarta su un {code} (errore 00473)"
+    if code == "TD17" and not xml["references"]:
+        return "l'XML non riporta la fattura originale del fornitore"
+    for number, date in _original_references(doc):
+        if not any(n == number and date in (None, d) for n, d in xml["references"]):
+            return f"l'XML non riporta la fattura originale {number}{f' del {date}' if date else ''}"
+    return None
+
+
+def _same_text(a, b):
+    a, b = (str(x or "").strip().casefold() for x in (a, b))
+    return bool(a) and a == b
+
+
+def _resolve_supplier(supplier_id, entity):
+    """The registry entry of an expense's supplier: the SDI wants an address
+    and a country, which the expense does not carry. Matched by `supplier_id`
+    when given, else by the expense's supplier id, VAT number, then identical
+    name, unless the two VAT numbers differ: that is another company. Returns
+    (supplier, error, candidates). Never cached: whoever completes the registry
+    retries right away."""
+    if supplier_id is not None:
+        try:
+            supplier = suppliers_api.get_supplier(
+                company_id=COMPANY_ID, supplier_id=supplier_id, fieldset="detailed").data.to_dict()
+        except NotFoundException:
+            return None, f"supplier_id {supplier_id} non esiste nell'anagrafica fornitori.", []
+        return _complete_supplier(supplier)
+
+    # compared here rather than with `q`: an apostrophe in a name breaks the filter
+    docs, truncated = _all_pages(
+        suppliers_api.list_suppliers, company_id=COMPANY_ID, fieldset="detailed")
+    if truncated:
+        return None, "Anagrafica fornitori troppo lunga per la ricerca: indica supplier_id.", []
+    suppliers = [s.to_dict() for s in docs]
+    vat_number = entity.get("vat_number")
+    for key in ("id", "vat_number", "name"):
+        found = [s for s in suppliers if _same_text(s.get(key), entity.get(key))]
+        if key == "name" and vat_number:
+            found = [s for s in found if not s.get("vat_number")]
+        if len(found) == 1:
+            return _complete_supplier(found[0])
+        if found:
+            return None, "Più fornitori corrispondono: indica quale con supplier_id.", _names_of(found)
+
+    name = str(entity.get("name") or "").strip().casefold()
+    similar = [
+        s for s in suppliers
+        if name and (other := str(s.get("name") or "").strip().casefold())
+        and (name in other or other in name)
+    ]
+    return None, (f"Fornitore '{entity.get('name') or ''}'"
+                  f"{f' con partita IVA {vat_number}' if vat_number else ''} non trovato "
+                  "nell'anagrafica fornitori: indica supplier_id, oppure crealo dal pannello."), _names_of(similar[:10])
+
+
+def _names_of(suppliers):
+    return [{"id": s.get("id"), "name": s.get("name")} for s in suppliers]
+
+
+def _complete_supplier(supplier):
+    missing = [label for key, label in (
+        ("country", "paese"), ("address_street", "indirizzo"), ("address_city", "città"),
+    ) if not str(supplier.get(key) or "").strip()]
+    if missing:
+        return None, (f"Al fornitore '{supplier.get('name')}' (id {supplier.get('id')}) mancano: "
+                      f"{', '.join(missing)}. Completa l'anagrafica dal pannello e riprova."), []
+    return supplier, None, []
+
+
+def _entity_of_supplier(supplier):
+    """Supplier data to copy into a self-invoice. Not build_entity_from_client:
+    that one looks the SDI code up among the clients, where the same id is
+    another company."""
+    fields = ("id", "name", "vat_number", "tax_code", "address_street", "address_city",
+              "address_postal_code", "address_province", "country")
+    return {**{k: supplier[k] for k in fields if supplier.get(k)}, "ei_code": SELF_INVOICE_EI_CODE}
+
+
+def _self_invoices_since(year):
+    """Issued self-invoices dated from January 1st of `year`: (documents, truncated)."""
+    docs, truncated = _all_pages(
+        issued_api.list_issued_documents, company_id=COMPANY_ID, type="self_supplier_invoice",
+        q=f"date >= '{year}-01-01'", fieldset="detailed")
+    return [d.to_dict() for d in docs], truncated
+
+
+def _duplicate_self_invoice(documents, *, number, date, supplier, negative):
+    """The self-invoice that already integrates this supplier invoice, or None.
+    A credit note may carry the number of an invoice, hence the sign; a supplier
+    that restarts its numbering reuses a number after about a year, hence the
+    180 days. What cannot be read counts as a duplicate: a false alarm is solved
+    in the panel, a TD17 sent twice is not. So does a self-invoice of the same
+    supplier that names no invoice, unless it is older than this one."""
+    possible = None
+    for doc in documents:
+        total = get_total_from_doc(doc)
+        if total and (total < 0) != negative:
+            continue
+        entity = doc.get("entity") or {}
+        if not any(_same_text(entity.get(k), supplier.get(k)) for k in ("id", "vat_number", "name")):
+            continue
+        references = _original_references(doc)
+        if not references and str(doc.get("date") or "9999")[:10] >= f"{date:%Y-%m-%d}":
+            possible = possible or doc
+        for other_number, other_date in references:
+            if _same_text(other_number, number) and _within_180_days(date, other_date):
+                return doc
+    return possible
+
+
+def _within_180_days(date, iso_date):
+    try:
+        return abs((date - datetime.strptime(iso_date, "%Y-%m-%d").date()).days) < 180
+    except (TypeError, ValueError):
+        return True
+
+
+def _latest_numeration(documents):
+    """Numeration of the most recent self-invoice that has one, or None. An empty
+    string is FIC's default series, not a missing value."""
+    numbered = [d for d in documents if d.get("numeration") is not None]
+    latest = max(numbered, key=lambda d: (str(d.get("date") or ""), d.get("id") or 0), default={})
+    return latest.get("numeration")
+
+
+def _latest_22_vat_id(documents):
+    """The 22% VAT type of the most recent TD17 that has an active one, or None.
+    Several 22% types can be active with none marked as default, and they are not
+    equivalent (one defers the VAT): the user's last choice for a TD17 decides."""
+    active = {t["id"] for t in fetch_vat_types(company_id=COMPANY_ID)
+              if t.get("value") == 22 and not t.get("is_disabled")}
+    for doc in sorted(documents, key=lambda d: (str(d.get("date") or ""), d.get("id") or 0),
+                      reverse=True):
+        if _stored_td_code(doc) != "TD17":
+            continue
+        for item in doc.get("items_list") or []:
+            vat_id = (item.get("vat") or {}).get("id")
+            if vat_id in active:
+                return vat_id
+    return None
+
+
 def _gross_of(doc):
     """Gross amount of a received document. `amount_gross` is read-only, so the
     SDK model drops it from to_dict() and it has to be recomposed."""
@@ -488,6 +771,198 @@ def _amount_due_of(doc):
     return (_gross_of(doc)
             - (doc.get("amount_withholding_tax") or 0)
             - (doc.get("amount_other_withholding_tax") or 0))
+
+
+def create_self_invoice(arguments):
+    """Draft a TD17 from a registered expense or supplier credit note. Every
+    refusal comes before the write; after it the answer is always a success with
+    the id, since an error would lead the caller to create a second draft."""
+    if arguments.get("date") is None:
+        return _error("date è obbligatoria: è la data del TD17 e decide il periodo IVA.")
+    invoice_date, date_error = _iso_date(arguments["date"])
+    if date_error:
+        return _error(date_error)
+    if invoice_date > datetime.now():
+        return _error(f"date {invoice_date:%Y-%m-%d} è nel futuro.")
+
+    amount = arguments.get("amount_net")
+    if amount is not None:
+        valid = isinstance(amount, (int, float)) and not isinstance(amount, bool)
+        if not valid or not 0 < round(amount, 2) < float("inf"):
+            return _error(f"amount_net = {arguments['amount_net']!r}: serve un importo positivo in "
+                          "euro. Il segno lo dà il documento di partenza.")
+
+    source = received_api.get_received_document(
+        company_id=COMPANY_ID, document_id=arguments["received_document_id"], fieldset="detailed"
+    ).data.to_dict()
+    source_type = _enum_value(source.get("type"))
+    if source_type not in ("expense", "passive_credit_note"):
+        return _error(f"Il documento è di tipo {source_type}: un TD17 si crea da una spesa (expense) "
+                      "o da una nota di credito ricevuta (passive_credit_note).")
+    source_net = round(source.get("amount_net") or 0, 2)
+    if not source_net:
+        return _error("Il documento ha netto zero: non c'è un imponibile da integrare.")
+    if source.get("amount_vat"):
+        return _error(f"Il documento ha IVA {source['amount_vat']}: non è un acquisto in reverse charge.")
+    currency = (source.get("currency") or {}).get("id") or "EUR"
+    if currency != "EUR":
+        return _error(f"Il documento è in {currency}: il tool lavora solo in euro e non converte.")
+
+    given_number = str(arguments.get("original_invoice_number") or "").strip()
+    number = given_number or str(source.get("invoice_number") or "").strip()
+    if not number:
+        return _error("Il documento non riporta il numero della fattura del fornitore: leggilo dalla "
+                      "fattura e passa original_invoice_number e original_invoice_date.")
+    if len(number) > 20:
+        return _error(f"Il numero della fattura originale '{number}' supera i 20 caratteri ammessi "
+                      "dall'XML: passa original_invoice_number e original_invoice_date.")
+    given_date = arguments.get("original_invoice_date")
+    if given_number and given_date is None:
+        return _error("Con original_invoice_number serve anche original_invoice_date: la data della "
+                      "spesa può essere quella dell'addebito.")
+    original_date, date_error = _iso_date(
+        given_date if given_date is not None else str(source.get("date") or "")[:10],
+        "original_invoice_date")
+    if date_error:
+        return _error(date_error)
+    if invoice_date < original_date:
+        return _error(f"date {invoice_date:%Y-%m-%d} precede la data della fattura originale "
+                      f"({original_date:%Y-%m-%d}).")
+
+    supplier, supplier_error, candidates = _resolve_supplier(
+        arguments.get("supplier_id"), source.get("entity") or {})
+    if supplier_error:
+        return _error(supplier_error, **({"candidati": candidates} if candidates else {}))
+    if _same_text(supplier.get("country"), "Italia") or _same_text(supplier.get("country_iso"), "IT"):
+        return _error(f"Il fornitore '{supplier.get('name')}' è italiano: un TD17 integra acquisti "
+                      "dall'estero e lo SDI lo scarterebbe (errore 00473). Se è la sede italiana di "
+                      "un'azienda estera, in anagrafica va il paese della casa madre.")
+
+    negative = source_type == "passive_credit_note" or source_net < 0
+    net = abs(source_net) if amount is None else round(amount, 2)
+    net = -net if negative else net
+
+    existing, truncated = _self_invoices_since(original_date.year - 1)
+    if truncated:
+        return _error("Troppe autofatture per escludere un duplicato: crea il TD17 dal pannello.")
+    duplicate = _duplicate_self_invoice(
+        existing, number=number, date=original_date.date(), supplier=supplier, negative=negative)
+    if duplicate:
+        ei_status = _enum_value(duplicate.get("ei_status"))
+        hint = (" Correggila dal pannello e reinviala con send_to_sdi."
+                if ei_status in ("discarded", "rejected", "error") else "")
+        message = (f"Esiste già un'autofattura per la fattura {number} di {supplier.get('name')}.{hint}"
+                   if _original_references(duplicate) else
+                   f"Un'autofattura di {supplier.get('name')} non ha il riferimento alla fattura "
+                   f"originale: potrebbe integrare già la {number}. Controllala dal pannello; se "
+                   "riguarda un'altra fattura, crea il TD17 dal pannello.")
+        return _error(
+            message,
+            autofattura_esistente={
+                "id": duplicate.get("id"), "number": duplicate.get("number"),
+                "date": str(duplicate.get("date") or "")[:10], "ei_status": ei_status})
+    # an empty string is a choice, FIC's default series: only a null means "the latest"
+    numeration = arguments.get("numeration")
+    if numeration is None:
+        numeration = _latest_numeration(existing)
+    if numeration is None:
+        return _error("Nessuna autofattura precedente da cui prendere la serie: indica numeration "
+                      "(stringa vuota per la serie predefinita).")
+
+    vat_rate, vat_id = arguments.get("vat_rate"), arguments.get("vat_id")
+    if vat_rate is None and vat_id is None and resolve_vat_type(22)[1]:
+        vat_id = _latest_22_vat_id(existing)
+    items, items_error = build_items_list([{
+        "name": arguments.get("description") or SELF_INVOICE_DESCRIPTION,
+        "qty": 1,
+        "net_price": net,
+        "vat_rate": vat_rate,
+        "vat_id": vat_id,
+    }])
+    if items_error:
+        return _error(items_error)
+    vat = round(net * _vat_value(items[0]) / 100, 2) or 0.0  # a reduction at 0% gives -0.0
+    date_str, original_date_str = f"{invoice_date:%Y-%m-%d}", f"{original_date:%Y-%m-%d}"
+
+    d = issued_api.create_issued_document(
+        company_id=COMPANY_ID,
+        create_issued_document_request={"data": {
+            "type": "self_supplier_invoice",
+            "e_invoice": True,
+            "entity": _entity_of_supplier(supplier),
+            "date": date_str,
+            "numeration": numeration,
+            "items_list": _strip_local_fields(items),
+            # reversed, as in the panel: the supplier is paid on the expense
+            "payments_list": [{
+                "amount": round(net + vat, 2), "due_date": date_str, "status": "reversed"}],
+            "ei_data": {"payment_method": SELF_INVOICE_PAYMENT_METHOD},
+            "ei_raw": {
+                "FatturaElettronicaHeader": {"CedentePrestatore": {
+                    "DatiAnagrafici": {"RegimeFiscale": SELF_INVOICE_TAX_REGIME}}},
+                "FatturaElettronicaBody": {"DatiGenerali": {
+                    "DatiGeneraliDocumento": {"TipoDocumento": "TD17"},
+                    "DatiFattureCollegate": [
+                        {"IdDocumento": number, "Data": original_date_str}]}},
+            },
+        }, "options": {"fix_payments": True}},
+    ).data.to_dict()
+
+    valid, errors = _verify_e_invoice(d.get("id"))
+    wrong = ["l'XML non è valido (vedi xml_errors)"] if valid is False else []
+    unchecked = errors if valid is None else []
+    td_code = None
+    try:
+        xml = _read_e_invoice_xml(d.get("id"))
+    except Exception as e:
+        unchecked.append(f"XML non letto ({_failure_reason(e)})")
+    else:
+        td_code = xml["td_code"]
+        if td_code != "TD17":
+            wrong.append(f"il codice è {td_code or 'assente'} invece di TD17")
+        if xml["supplier_country"] == "IT":
+            wrong.append("il fornitore risulta italiano: lo SDI lo scarta (errore 00473)")
+        if (number, original_date_str) not in xml["references"]:
+            wrong.append(f"manca il riferimento alla fattura {number} del {original_date_str}")
+        if abs(xml["taxable"] - net) >= 0.005:
+            wrong.append(f"l'imponibile è {xml['taxable']} invece di {net}")
+        if abs(xml["tax"] - vat) >= 0.015:  # a cent apart is rounding
+            wrong.append(f"l'IVA è {xml['tax']} invece di {vat}")
+        vat = xml["tax"]
+
+    total, _ = _stored_totals(d, net + vat, date_str)
+    result = {
+        "success": True,
+        "id": d.get("id"),
+        "number": d.get("number"),
+        "numeration": d.get("numeration"),
+        "type": _enum_value(d.get("type")),
+        "status": "bozza",
+        "date": str(d.get("date") or "")[:10],
+        "supplier": supplier.get("name"),
+        "amount_net": net,
+        "amount_vat": vat,
+        "vat_id": items[0]["vat"]["id"],
+        "total": total,
+        "ei_status": _enum_value(d.get("ei_status")),
+        "original_invoice": {"number": number, "date": original_date_str},
+        "td_code": td_code,
+        "xml_valid": valid,
+        "xml_errors": errors if valid is False else [],
+    }
+    if negative:
+        result["nota"] = "Importi negativi: questo TD17 riduce un acquisto, non ne registra uno."
+    if abs(net) != abs(source_net):
+        result["nota_importo"] = (
+            f"Imponibile {abs(net)} invece del netto {abs(source_net)} del documento di partenza "
+            f"(differenza {round(abs(net) - abs(source_net), 2)}), che resta come registrato.")
+    if wrong:
+        result["warning"] = (f"Non inviare questa bozza: {'; '.join(wrong)}. "
+                             "Eliminala con delete_invoice, correggi la causa e ricreala.")
+    elif unchecked:
+        result["warning"] = (f"Bozza creata, ma controllo non riuscito: {'; '.join(unchecked)}. "
+                             "Esiste già, non ricrearla: controllala dal pannello prima di inviarla.")
+    return [TextContent(type="text", text=json.dumps(result, indent=2, ensure_ascii=False))]
 
 
 def _stored_totals(doc, fallback_total, fallback_due_date):
@@ -801,14 +1276,14 @@ async def list_tools():
     return [
         Tool(
             name="list_invoices",
-            description="Lista documenti emessi. Ritorna {count, page, pages, truncated, documents}: una pagina di 100 documenti, con truncated=true se ce ne sono altre — in quel caso chiedi la pagina successiva con page. Ogni documento riporta payment_status (paid / not_paid / partially_paid; null se il documento non ha rate o non è un credito: proforma, preventivo, ordine, DDT), due_date (prima scadenza aperta) e outstanding: importo ancora da incassare/pagare, sempre positivo e calcolato sulle rate (le stornate contano come aperte). Non sottrarlo da total: total ha il segno del documento (negativo sulle note di credito). Parametri: year (int), month (int opzionale), query (str opzionale), type (str opzionale: invoice, credit_note, proforma — default: invoice), page (int opzionale)",
+            description="Lista documenti emessi. Ritorna {count, page, pages, truncated, documents}: una pagina di 100 documenti, con truncated=true se ce ne sono altre — in quel caso chiedi la pagina successiva con page. Ogni documento riporta payment_status (paid / not_paid / partially_paid; null se il documento non ha rate o non è un credito: proforma, preventivo, ordine, DDT, autofattura), due_date (prima scadenza aperta) e outstanding: importo ancora da incassare/pagare, sempre positivo e calcolato sulle rate (le stornate contano come aperte). Non sottrarlo da total: total ha il segno del documento (negativo sulle note di credito). Parametri: year (int), month (int opzionale), query (str opzionale), type (str opzionale: invoice, credit_note, proforma, self_supplier_invoice = autofatture emesse — default: invoice), page (int opzionale)",
             inputSchema={
                 "type": "object",
                 "properties": {
                     "year": {"type": "integer", "description": "Anno (es. 2024)"},
                     "month": {"type": "integer", "description": "Mese 1-12 (opzionale)"},
                     "query": {"type": "string", "description": "Filtro testuale (opzionale, applicato alla pagina richiesta)"},
-                    "type": {"type": "string", "description": "Tipo documento: invoice (default), credit_note, proforma"},
+                    "type": {"type": "string", "description": "Tipo documento: invoice (default), credit_note, proforma, self_supplier_invoice (autofatture emesse, es. TD17)"},
                     "page": {"type": "integer", "description": "Pagina dei risultati (default 1, 100 documenti per pagina — vedi truncated nella risposta)"}
                 },
                 "required": ["year"]
@@ -817,7 +1292,7 @@ async def list_tools():
         ),
         Tool(
             name="get_invoice",
-            description="Dettaglio documento per ID (fattura, NDC, proforma)",
+            description="Dettaglio documento per ID (fattura, NDC, proforma, autofattura). Riporta anche serie (numeration) e dati della fattura elettronica (ei_data, ei_raw), quando ci sono: su un'autofattura ei_raw contiene il codice TD e la fattura originale del fornitore.",
             inputSchema={
                 "type": "object",
                 "properties": {
@@ -955,6 +1430,27 @@ async def list_tools():
             annotations=_ann(),
         ),
         Tool(
+            name="create_self_invoice",
+            description="Crea la BOZZA di un'autofattura TD17 (integrazione per servizi acquistati dall'estero in reverse charge) da una spesa o da una nota di credito ricevuta già registrata. Non invia mai: per l'invio c'è send_to_sdi. Una nota di credito, o una spesa negativa, produce un TD17 con importi negativi. Il fornitore deve essere estero e avere paese, indirizzo e città nell'anagrafica fornitori. Rifiuta se esiste già un'autofattura per la stessa fattura: non fare chiamate in parallelo sulla stessa spesa, perché supererebbero entrambe il controllo. Se la risposta ha un warning NON inviare la bozza: segui quello che dice. Non inventare il numero della fattura del fornitore: se manca, chiedilo all'utente. IMPORTANTE: Chiedere sempre conferma all'utente prima di eseguire.",
+            inputSchema={
+                "type": "object",
+                "properties": {
+                    "received_document_id": {"type": "integer", "description": "ID della spesa (expense) o della nota di credito ricevuta (passive_credit_note) da integrare"},
+                    "date": {"type": "string", "description": "Data del TD17 YYYY-MM-DD. Nessun default: decide il periodo IVA"},
+                    "original_invoice_number": {"type": "string", "minLength": 1, "description": "Numero della fattura del fornitore, massimo 20 caratteri (default: quello registrato sulla spesa). Se passato serve anche original_invoice_date"},
+                    "original_invoice_date": {"type": "string", "description": "Data della fattura del fornitore YYYY-MM-DD (default: data della spesa)"},
+                    "amount_net": {"type": "number", "exclusiveMinimum": 0, "description": "Imponibile in euro, sempre positivo (default: il netto della spesa). Serve quando l'addebito è diverso dalla fattura"},
+                    "vat_rate": {"type": "number", "description": "Aliquota IVA (default: 22; se l'anagrafica ha più aliquote al 22% e nessuna predefinita, quella del TD17 più recente al 22%)"},
+                    "vat_id": {"type": ["integer", "string"], "description": "ID aliquota IVA (opzionale, vince su vat_rate)"},
+                    "description": {"type": "string", "description": "Descrizione della riga (default: integrazione/autofattura per acquisto servizi dall'estero)"},
+                    "numeration": {"type": "string", "description": "Serie di numerazione (default: quella dell'autofattura più recente; stringa vuota per la serie predefinita)"},
+                    "supplier_id": {"type": "integer", "description": "ID nell'anagrafica fornitori: serve solo quando il fornitore non si trova da solo"}
+                },
+                "required": ["received_document_id", "date"]
+            },
+            annotations=_ann(),
+        ),
+        Tool(
             name="convert_proforma_to_invoice",
             description="Converte una proforma in fattura elettronica (bozza). Di default elimina la proforma originale. IMPORTANTE: Chiedere sempre conferma all'utente prima di eseguire.",
             inputSchema={
@@ -971,7 +1467,7 @@ async def list_tools():
         ),
         Tool(
             name="update_document",
-            description="Modifica parziale di un documento BOZZA (fattura, NDC, proforma). Passa solo i campi da aggiornare. Funziona solo su documenti non ancora inviati allo SDI. Rifiuta le modifiche che riscriverebbero lo scadenzario: se il documento ha un pagamento registrato su rata singola di cui cambierebbe il totale, azzerare prima il pagamento con set_payment; se ha più rate, il piano va modificato dal pannello FattureInCloud. IMPORTANTE: Chiedere sempre conferma all'utente prima di eseguire.",
+            description="Modifica parziale di un documento BOZZA (fattura, NDC, proforma; non le autofatture, che si eliminano e si ricreano). Passa solo i campi da aggiornare. Funziona solo su documenti non ancora inviati allo SDI. Rifiuta le modifiche che riscriverebbero lo scadenzario: se il documento ha un pagamento registrato su rata singola di cui cambierebbe il totale, azzerare prima il pagamento con set_payment; se ha più rate, il piano va modificato dal pannello FattureInCloud. IMPORTANTE: Chiedere sempre conferma all'utente prima di eseguire.",
             inputSchema={
                 "type": "object",
                 "properties": {
@@ -1016,7 +1512,7 @@ async def list_tools():
         ),
         Tool(
             name="delete_invoice",
-            description="Elimina un documento BOZZA (fattura, NDC, proforma). ATTENZIONE: Azione irreversibile! Chiedere SEMPRE conferma esplicita all'utente.",
+            description="Elimina un documento BOZZA (fattura, NDC, proforma, autofattura). ATTENZIONE: Azione irreversibile! Chiedere SEMPRE conferma esplicita all'utente.",
             inputSchema={
                 "type": "object",
                 "properties": {
@@ -1028,7 +1524,7 @@ async def list_tools():
         ),
         Tool(
             name="send_to_sdi",
-            description="Invia fattura/NDC allo SDI. ATTENZIONE: Azione irreversibile! Chiedere SEMPRE conferma esplicita all'utente.",
+            description="Invia fattura, NDC o autofattura allo SDI. ATTENZIONE: Azione irreversibile! Chiedere SEMPRE conferma esplicita all'utente. Prima di inviare verifica l'XML: se non è valido non invia e riporta gli errori da correggere (xml_errors); se la verifica non risponde non invia, e va riprovato. Su un'autofattura controlla anche codice TD, paese del fornitore e riferimento alla fattura originale. Accetta i documenti mai inviati e quelli da reinviare (ei_status rejected, discarded, error): prima di reinviare correggi dal pannello la causa, che get_invoice_status riporta (update_document rifiuta un documento già inviato).",
             inputSchema={
                 "type": "object",
                 "properties": {
@@ -1040,7 +1536,7 @@ async def list_tools():
         ),
         Tool(
             name="get_invoice_status",
-            description="Controlla stato e-invoice/SDI di un documento",
+            description="Controlla stato e-invoice/SDI di un documento. Se è stato scartato, rifiutato o l'invio è andato in errore riporta rejection_reason (codice, motivo, soluzione, data), null se FattureInCloud non ha un motivo; un warning dice che la lettura del motivo non è riuscita.",
             inputSchema={
                 "type": "object",
                 "properties": {
@@ -1067,7 +1563,7 @@ async def list_tools():
         ),
         Tool(
             name="list_received_documents",
-            description="Lista fatture PASSIVE (ricevute dai fornitori). Ritorna {count, page, pages, truncated, documents}: una pagina di 100 documenti, con truncated=true se ce ne sono altre — in quel caso chiedi la pagina successiva con page. Ogni documento riporta payment_status (paid / not_paid / partially_paid; null se il documento non ha rate o è un DDT passivo, che non è un debito), due_date (prima scadenza aperta) e outstanding: importo ancora da incassare/pagare, sempre positivo e calcolato sulle rate (le stornate contano come aperte). Non sottrarlo da total: total ha il segno del documento e, sui documenti passivi, è il lordo, mentre le rate sono al netto della ritenuta d'acconto. Parametri: year, month (opzionale), type (opzionale: expense, passive_credit_note, passive_delivery_note, self_invoice), page (int opzionale)",
+            description="Lista fatture PASSIVE (ricevute dai fornitori). Ritorna {count, page, pages, truncated, documents}: una pagina di 100 documenti, con truncated=true se ce ne sono altre — in quel caso chiedi la pagina successiva con page. Ogni documento riporta payment_status (paid / not_paid / partially_paid; null se il documento non ha rate o non è un debito: DDT passivo, autofattura), due_date (prima scadenza aperta) e outstanding: importo ancora da incassare/pagare, sempre positivo e calcolato sulle rate (le stornate contano come aperte). Non sottrarlo da total: total ha il segno del documento e, sui documenti passivi, è il lordo, mentre le rate sono al netto della ritenuta d'acconto. Parametri: year, month (opzionale), type (opzionale: expense, passive_credit_note, passive_delivery_note, self_invoice), page (int opzionale)",
             inputSchema={
                 "type": "object",
                 "properties": {
@@ -1126,6 +1622,7 @@ async def list_tools():
             description=(
                 "Registra un incasso (documento emesso) o un pagamento (documento ricevuto) "
                 "sulle scadenze del documento. Funziona anche su fatture già inviate allo SDI. "
+                "Rifiuta le autofatture: si paga la spesa originale del fornitore. "
                 "Se il documento ha più rate serve payment_index: l'indice della rata, oppure "
                 "\"all\" per saldarle tutte. IMPORTANTE: Chiedere sempre conferma all'utente prima di eseguire."
             ),
@@ -1173,7 +1670,7 @@ async def list_tools():
         ),
         Tool(
             name="create_received_document",
-            description="Crea documento passivo (fattura ricevuta, NDC ricevuta, DDT, autofattura) registrando una spesa. IMPORTANTE: Chiedere conferma all'utente prima di eseguire.",
+            description="Crea documento passivo (fattura ricevuta, NDC ricevuta, DDT, autofattura) registrando una spesa. type self_invoice registra solo la copia ricevuta: per emettere un TD17 usa create_self_invoice. IMPORTANTE: Chiedere conferma all'utente prima di eseguire.",
             inputSchema={
                 "type": "object",
                 "properties": {
@@ -1243,6 +1740,8 @@ async def call_tool(name: str, arguments: dict) -> list[TextContent]:
                     "description": d.get("visible_subject"),
                     **_payment_summary(d),
                 }
+                if d.get("numeration"):
+                    inv["numeration"] = d["numeration"]
                 if d.get("rc_center"):
                     inv["revenue_center"] = d["rc_center"]
                 if query:
@@ -1302,9 +1801,16 @@ async def call_tool(name: str, arguments: dict) -> list[TextContent]:
                 "payments": payments,
                 "ei_status": d.get("ei_status"),
             }
+            ei_data = {k: v for k, v in (d.get("ei_data") or {}).items() if v is not None}
+            for key, value in (("numeration", d.get("numeration")), ("ei_data", ei_data),
+                               ("ei_raw", d.get("ei_raw"))):
+                if value:
+                    result[key] = value
             if d.get("rc_center"):
                 result["revenue_center"] = d["rc_center"]
-            return [TextContent(type="text", text=json.dumps(result, indent=2, ensure_ascii=False))]
+            # default=str: the SDK parses the dates inside ei_data
+            return [TextContent(type="text", text=json.dumps(
+                result, indent=2, ensure_ascii=False, default=str))]
 
         elif name == "get_pdf_url":
             doc_id = arguments["document_id"]
@@ -1462,6 +1968,9 @@ async def call_tool(name: str, arguments: dict) -> list[TextContent]:
             result["message"] = f"Proforma #{result['number']} creata come bozza. Non inviabile allo SDI."
             return [TextContent(type="text", text=json.dumps(result, indent=2, ensure_ascii=False))]
 
+        elif name == "create_self_invoice":
+            return create_self_invoice(arguments)
+
         elif name == "convert_proforma_to_invoice":
             doc_id = arguments["document_id"]
             keep_proforma = arguments.get("keep_proforma", False)
@@ -1577,6 +2086,9 @@ async def call_tool(name: str, arguments: dict) -> list[TextContent]:
                 }, ensure_ascii=False))]
 
             doc_type = _enum_value(orig.get("type")) or "invoice"
+            if doc_type == "self_supplier_invoice":
+                return _error("Un'autofattura non si modifica da qui: elimina la bozza con "
+                              "delete_invoice e ricreala, oppure correggila dal pannello.")
             is_credit_note = (doc_type == "credit_note")
 
             invoice_date, date_error = _iso_date(
@@ -1908,11 +2420,26 @@ async def call_tool(name: str, arguments: dict) -> list[TextContent]:
             )
             check_data = check.data.to_dict()
             current_status = check_data.get("ei_status")
-            if current_status and current_status not in ["null", "rejected", None, "not_sent"]:
-                return [TextContent(type="text", text=json.dumps({
-                    "success": False,
-                    "error": f"Documento già inviato o in elaborazione. Stato: {current_status}"
-                }, ensure_ascii=False))]
+            if current_status and current_status not in ["null", "not_sent", "rejected", "discarded", "error"]:
+                return _error(f"Documento già inviato o in elaborazione. Stato: {current_status}")
+            valid, xml_errors = _verify_e_invoice(doc_id)
+            if valid is None:
+                return _error("Verifica dell'XML non riuscita: non è stato inviato nulla, riprova. "
+                              f"Motivo: {'; '.join(xml_errors)}")
+            if not valid:
+                return _error("XML non valido: non è stato inviato nulla. Correggi il documento "
+                              "(dal pannello, se era già stato inviato) e riprova.",
+                              xml_errors=xml_errors)
+            if _enum_value(check_data.get("type")) == "self_supplier_invoice":
+                try:
+                    xml = _read_e_invoice_xml(doc_id)
+                except Exception as e:
+                    return _error("Lettura dell'XML non riuscita: non è stato inviato nulla, riprova. "
+                                  f"Motivo: {_failure_reason(e)}")
+                xml_error = _self_invoice_xml_error(check_data, xml)
+                if xml_error:
+                    return _error(f"Autofattura non inviata: {xml_error}. Una bozza si elimina con "
+                                  "delete_invoice e si ricrea; altrimenti si corregge dal pannello.")
             einvoice_api.send_e_invoice(
                 company_id=COMPANY_ID, document_id=doc_id,
                 send_e_invoice_request={"data": {"withholding_tax_causal": None}}
@@ -1934,9 +2461,18 @@ async def call_tool(name: str, arguments: dict) -> list[TextContent]:
             ei_status = d.get("ei_status")
             status_map = {
                 None: "Bozza (non inviata)", "not_sent": "Bozza (non inviata)",
-                "pending": "In attesa di invio", "sent": "Inviata, in attesa di risposta SDI",
+                "missing": "Fattura elettronica assente",
+                "pending": "In attesa di invio", "sent": "Inviata allo SDI",
+                "attempt": "Invio in corso: può richiedere fino a 2 ore",
+                "processing": "In consegna al destinatario da parte dello SDI",
+                "error": "Errore durante l'invio: da reinviare",
+                "discarded": "Scartata dallo SDI: da correggere dal pannello e reinviare",
                 "delivered": "Consegnata al destinatario", "accepted": "Accettata",
-                "rejected": "Rifiutata", "not_delivered": "Non consegnata (messa a disposizione)"
+                "rejected": "Rifiutata dal cliente: da correggere dal pannello",
+                "not_delivered": "Non consegnata (messa a disposizione)",
+                "no_response": "Nessuna risposta del cliente entro i termini",
+                "manual_accepted": "Accettata (registrata a mano)",
+                "manual_rejected": "Rifiutata (registrata a mano)"
             }
             result = {
                 "id": d.get("id"), "number": d.get("number"),
@@ -1945,6 +2481,12 @@ async def call_tool(name: str, arguments: dict) -> list[TextContent]:
                 "ei_status_description": status_map.get(ei_status, ei_status),
                 "date": str(d.get("date", ""))
             }
+            if ei_status in ("discarded", "rejected", "error"):
+                try:
+                    result["rejection_reason"] = _rejection_reason(doc_id)
+                except Exception as e:
+                    result["warning"] = ("Motivo dello scarto non letto "
+                                         f"({type(e).__name__}): lo stato è corretto, riprova per il motivo.")
             return [TextContent(type="text", text=json.dumps(result, indent=2, ensure_ascii=False))]
 
         elif name == "send_email":
@@ -2222,6 +2764,9 @@ async def call_tool(name: str, arguments: dict) -> list[TextContent]:
                     company_id=COMPANY_ID, document_id=doc_id, fieldset="detailed"
                 )
             d = response.data.to_dict()
+            if _enum_value(d.get("type")) in ("self_supplier_invoice", "self_invoice"):
+                return _error("Un'autofattura non si incassa e non si paga: registra il pagamento "
+                              "sulla spesa originale del fornitore.")
 
             payments = [_payment_entry(p) for p in (d.get("payments_list") or [])]
             nota_importo = None

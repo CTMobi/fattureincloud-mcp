@@ -77,30 +77,26 @@ già inviate dal pannello, una normale e una con importo negativo, con uno scrip
 getta che fa solo `GET`, in HTTP diretto perché l'SDK scarta i campi che non conosce. Lo
 esegue chi ha il token, nel proprio terminale. Lo script non finisce nel repository.
 
-**`create_self_invoice` non si scrive prima di avere queste risposte.** Il resto della
-parte 1 non ne dipende, salvo il punto dell'XML in cui `send_to_sdi` cerca il
-riferimento alla fattura originale.
+Letto il 2026-12-23:
 
-| Cosa si legge | Cosa decide | Ipotesi fino ad allora |
+| Cosa si legge | Cosa decide | Esito |
 | --- | --- | --- |
-| `numeration` | il default della serie | è `Autofattura` |
-| `ei_data`, `ei_raw`, XML | dove va il riferimento alla fattura originale | `ei_data.invoice_number` / `invoice_date`, che nell'XML diventano `DatiFattureCollegate` |
-| XML dell'autofattura negativa | se basta il segno su `net_price` | `PrezzoUnitario`, `PrezzoTotale`, `ImponibileImporto` e `Imposta` sono negativi |
-| `entity.ei_code` | il codice destinatario | `0000000` |
-| `ei_data.payment_method` | il metodo di pagamento | `MP05` |
-| `RegimeFiscale` nell'XML | il regime del cedente, che qui è il fornitore estero | `RF01`, come nell'esempio FIC; `RF18` (altro) è l'alternativa |
-| `entity.id` | in quale anagrafica sta il fornitore | anagrafica fornitori |
+| `numeration` | il default della serie | `Autofattura` sulla più recente; nel 2025 la serie aveva un altro nome, quindi si legge e non si fissa |
+| `ei_data`, `ei_raw`, XML | dove va il riferimento alla fattura originale | **ipotesi caduta**: sta in `ei_raw`, `FatturaElettronicaBody.DatiGenerali.DatiFattureCollegate[]`, con `IdDocumento` e `Data`. `ei_data.invoice_number` e `invoice_date` sono vuoti. Nell'XML è `DatiFattureCollegate` |
+| elenco con `fieldset=detailed` | se il controllo dei duplicati può leggere il riferimento | sì: ogni autofattura letta riporta `ei_raw` con numero e data, anche se creata dal pannello |
+| XML dell'autofattura negativa | se basta il segno su `net_price` | sì: `PrezzoUnitario`, `PrezzoTotale`, `ImponibileImporto` e `Imposta` sono negativi |
+| `entity.ei_code` | il codice destinatario | **ipotesi caduta**: `M5UXCR1`, il codice pubblico di Fatture in Cloud. Chi riceve un TD17 è l'azienda stessa, non il fornitore |
+| `ei_data.payment_method` | il metodo di pagamento | `MP05` sulla più recente, `MP08` su quella del 2025: si usa `MP05` |
+| `RegimeFiscale` nell'XML e in `ei_raw` | il regime del cedente, che qui è il fornitore estero | `RF01` |
+| `entity.id` | in quale anagrafica sta il fornitore | anagrafica fornitori, stesso nome; tra i clienti quell'id non c'è |
 | `entity` di una spesa creata dal server | se porta l'id del fornitore | no |
+| content type dell'XML | se l'SDK sa scaricarlo | `text/xml`: sì |
 
-L'ipotesi sul riferimento viene dalla guida FIC, che descrive `invoice_number` come la
-fattura a cui una nota di credito si riferisce; `od_number` accompagna invece
-`original_document_type`, che ammette solo ordine, contratto e convenzione.
-
-Se un'ipotesi su un valore cade, si usa il valore letto. Se il fornitore risulta
-nell'anagrafica clienti, cambiano la ricerca e il senso di `supplier_id`: si aggiorna
-questa spec prima di scrivere il tool. Se l'autofattura del pannello non riporta da
-nessuna parte la fattura originale, il controllo sui duplicati vale solo per i TD17
-creati dal tool, e la descrizione del tool deve dirlo.
+FIC conserva `ei_raw` anche sulle bozze create via API: lo ha mostrato la prova dal vivo del
+2026-12-23, sia nel dettaglio sia nell'elenco. Da lì dipendono `send_to_sdi` e il controllo
+dei duplicati sui TD17 del tool. Nella stessa prova serie, codice, regime, codice
+destinatario, metodo, stato della rata, aliquota e id del fornitore coincidono con quelli
+delle autofatture del pannello.
 
 ## Parte 1 (prima PR): bozza, invio, scarti
 
@@ -116,9 +112,9 @@ Annotazione `_ann()`, come `create_invoice`.
 | `original_invoice_number` | no | default: il numero sulla spesa. Se passato, vince |
 | `original_invoice_date` | solo con `original_invoice_number` | altrimenti è la data della spesa |
 | `amount_net` | no | imponibile in euro, positivo. Default: il netto della spesa (sotto) |
-| `vat_rate` / `vat_id` | no | default 22, risolti come nelle altre righe |
+| `vat_rate` / `vat_id` | no | default 22, risolti come nelle altre righe. Se l'anagrafica ha più aliquote al 22% e nessuna predefinita, vale quella del TD17 più recente al 22%; la risposta riporta `vat_id` |
 | `description` | no | default: "integrazione/autofattura per acquisto servizi dall'estero" |
-| `numeration` | no | default: la serie dell'autofattura più recente |
+| `numeration` | no | default: la serie dell'autofattura più recente. Stringa vuota: la serie predefinita di FIC |
 | `supplier_id` | no | serve solo quando il fornitore non si risolve da solo |
 
 **Rifiuti, tutti prima di qualsiasi scrittura:**
@@ -132,13 +128,16 @@ Annotazione `_ann()`, come `create_invoice`.
   giorno dell'addebito;
 - `date` è nel futuro o precede la data della fattura originale;
 - il fornitore non si trova, è ambiguo, o è incompleto (sotto);
+- il fornitore è italiano: lo SDI scarta il TD17 con l'errore 00473, e dopo lo scarto il
+  documento si corregge solo dal pannello;
 - nessuna autofattura precedente da cui prendere la serie, e `numeration` manca;
 - esiste già un'autofattura per la stessa fattura (sotto).
 
 **Fornitore.** Le spese create dal server portano il nome e a volte la partita IVA, ma lo
 SDI vuole indirizzo e paese. I dati si leggono dall'anagrafica fornitori: per
 `supplier_id` se passato, poi per l'id sulla spesa, per partita IVA, infine per nome
-identico. Zero o più risultati: rifiuto con i candidati (id e nome). Se mancano paese,
+identico. Un nome identico con un'altra partita IVA è un'altra azienda e non vale. Zero o
+più risultati: rifiuto con i candidati (id e nome). Se mancano paese,
 indirizzo o città, rifiuto con l'elenco dei campi da completare nel pannello. Si legge
 sempre dal vivo, senza cache: l'utente corregge l'anagrafica e riprova subito.
 
@@ -147,6 +146,7 @@ sempre dal vivo, senza cache: l'utente corregge l'anagrafica e riprova subito.
 originale. Un TD17 non precede la fattura che integra, quindi la lettura è completa e non
 cresce negli anni. Il filtro è quello per data che il server usa già.
 
+- Un'autofattura può collegare più fatture: conta come duplicato se una qualsiasi coincide.
 - È un duplicato se coincidono numero originale, fornitore e segno dell'imponibile, e le
   due date originali distano meno di 180 giorni. Il segno distingue una fattura da una
   nota di credito che, in una serie separata, porta lo stesso numero. Due fatture con lo
@@ -158,6 +158,9 @@ cresce negli anni. Il filtro è quello per data che il server usa già.
   confrontano senza spazi ai bordi e maiuscole.
 - Se l'autofattura trovata non riporta la data originale, conta come duplicato. Nel dubbio
   si rifiuta: un falso allarme si risolve nel pannello, un doppio invio no.
+- Per lo stesso motivo conta come duplicato possibile un'autofattura dello stesso fornitore
+  senza alcun riferimento leggibile, se la sua data non precede quella della fattura. Il
+  rifiuto lo dice, e una corrispondenza certa ha la precedenza.
 - Il rifiuto riporta id, numero, data ed `ei_status` di quella trovata. Se è `discarded`,
   dice di correggerla nel pannello e reinviarla con `send_to_sdi`.
 - Se l'elenco supera comunque il tetto di pagine, rifiuto: un controllo parziale non basta
@@ -200,8 +203,8 @@ negativo registrata dal pannello. Che FIC accetti di crearne uno con
 
 **Corpo.** `type: self_supplier_invoice`, `e_invoice: true`, il fornitore come `entity`,
 una riga con quantità 1 e l'imponibile con il segno descritto sopra, `ei_raw` con
-`TipoDocumento: "TD17"` e il `RegimeFiscale` letto al passo 0, nella struttura
-dell'esempio ufficiale, il riferimento alla fattura originale. Una rata unica con stato
+`TipoDocumento: "TD17"`, il `RegimeFiscale` letto al passo 0 e il riferimento alla fattura
+originale in `DatiFattureCollegate`, come sulle autofatture del pannello. Una rata unica con stato
 `reversed`, come sulle autofatture del pannello, scadenza pari a `date`, e
 `options.fix_payments`. `number` non si invia: lo assegna FIC.
 
@@ -212,10 +215,13 @@ dell'esempio ufficiale, il riferimento alla fattura originale. Una rata unica co
    l'imponibile con il segno. La verifica di FIC guarda il formato: un TD01 al posto di un
    TD17, o una riduzione con importo positivo, la passerebbe.
 
+Entrambe le chiamate hanno un limite di 15 secondi per tentativo (l'SDK ne fa quattro e di
+suo non ne ha): senza, una rete ferma non farebbe mai arrivare l'id della bozza.
+
 La risposta riporta id, numero, serie, data, fornitore, netto, IVA, totale,
 `ei_status`, riferimento originale, esito della verifica con gli errori, codice TD
-letto dall'XML. Se l'XML non è valido, o codice, riferimento o imponibile non sono quelli
-attesi, `warning` dice di non inviare e di eliminare la bozza con `delete_invoice`. È
+letto dall'XML. Se l'XML non è valido, o codice, riferimento, imponibile o IVA (oltre un
+centesimo di arrotondamento) non sono quelli attesi, `warning` dice di non inviare e di eliminare la bozza con `delete_invoice`. È
 l'unico punto in cui il riferimento si confronta con quello richiesto: il valore atteso non
 si salva da nessuna parte.
 
@@ -235,16 +241,21 @@ In quel caso l'esito della verifica è `null` e `warning` lo spiega.
   verifica non risponde, nessuna fattura parte. Va nel CHANGELOG come `CHANGE:` e nella
   descrizione del tool, che distingue un XML da correggere da una verifica da riprovare.
 - Per `self_supplier_invoice` rilegge anche codice e riferimento dall'XML e li confronta
-  con quelli salvati sul documento: `TipoDocumento` in `ei_raw`, numero e data originali
-  nel campo stabilito al passo 0. Se il documento li riporta e l'XML non coincide,
+  con quelli salvati sul documento, che stanno entrambi in `ei_raw`: `TipoDocumento` e
+  `DatiFattureCollegate`. Se il documento li riporta e l'XML non coincide,
   rifiuto. Prende le differenze tra XML e documento, non un riferimento già sbagliato sul
   documento (nei limiti).
-- Rifiuta comunque un TD01, che FIC ammette su questo tipo ma qui è un TD17 a cui manca
-  `ei_raw`, e un TD17 senza riferimento alla fattura originale.
-- Un'autofattura del pannello con un altro codice e senza `ei_raw` passa: non c'è un valore
-  atteso da confrontare. Il controllo regge solo se FIC conserva `ei_raw` sulle bozze del
-  tool. Lo dice la prova dal vivo; se non lo conserva, `send_to_sdi` accetta solo TD17 su
-  questo tipo e gli altri codici si inviano dal pannello.
+- Rifiuta comunque un codice che non è di autofattura, anche se è quello salvato: FIC
+  ammette su questo tipo pure TD01, TD04 o TD24. Un TD01 qui è un TD17 a cui manca
+  `ei_raw`, e una nota di credito estera è un TD17 negativo, non un TD04. Passano TD16,
+  TD17, TD18, TD19, TD20, TD22, TD23, TD28 e TD29; gli altri si inviano dal pannello. Il
+  TD21 è fuori perché lì il cedente siamo noi: con un fornitore è lo scarto SDI 00472.
+- Rifiuta un TD17 senza riferimento alla fattura originale.
+- Rifiuta un TD17, TD18, TD19 o TD28 con un cedente italiano nell'XML (`IdPaese` `IT`,
+  errore SDI 00473), anche se creato dal pannello.
+- Un'autofattura del pannello con un altro di questi codici e senza `ei_raw` passa: non c'è un valore
+  atteso da confrontare. Sulle bozze del tool il controllo regge, perché FIC conserva
+  `ei_raw` (passo 0).
 
 ### `get_invoice_status` (modificato)
 

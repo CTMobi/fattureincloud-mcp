@@ -39,7 +39,7 @@ Verificati sulla versione in `uv.lock`:
 1. Numero originale oltre 20 caratteri: `IdDocumento` ne ammette 20. Ci si aspetta un rifiuto che lo dica, non una bozza da buttare. (Task 6)
 2. XML servito come `application/xml`, o illeggibile: la bozza esiste, la risposta è `success: true` con l'id e un `warning`; `send_to_sdi` rifiuta. (Task 2 e 6)
 3. Verifica che risponde 200 con `success` assente: non verificato, quindi non si invia. (Task 2)
-4. Autofatture in elenco senza `ei_data`, senza rate o senza `numeration`: nessun errore, e la serie viene dalla più recente che ne ha una. (Task 5)
+4. Autofatture in elenco senza `ei_raw`, senza rate o senza `numeration`: nessun errore, e la serie viene dalla più recente che ne ha una. (Task 5)
 5. `amount_net` con più di due decimali: si arrotonda al centesimo prima dell'invio, senza falsi `warning` sull'imponibile. (Task 6)
 
 ## File
@@ -64,7 +64,7 @@ Verificati sulla versione in `uv.lock`:
 
 - Produces: i valori di `SELF_INVOICE_REGIME`, `SELF_INVOICE_PAYMENT_METHOD`, `SELF_INVOICE_EI_CODE`; il campo del riferimento alla fattura originale; l'anagrafica in cui sta il fornitore. Il task 2 usa l'ipotesi della spec e si corregge qui se cade.
 
-- [ ] **Step 1: Scrivere lo script**, solo libreria standard e solo `GET` su `https://api-v2.fattureincloud.it`. Token e azienda da `FIC_ACCESS_TOKEN` e `FIC_COMPANY_ID`; tre id come argomenti: autofattura normale, autofattura negativa, spesa creata dal server.
+- [x] **Step 1: Scrivere lo script**, solo libreria standard e solo `GET` su `https://api-v2.fattureincloud.it`. Token e azienda da `FIC_ACCESS_TOKEN` e `FIC_COMPANY_ID`; tre id come argomenti: autofattura normale, autofattura negativa, spesa creata dal server.
 
   L'output si può incollare in chat, quindi stampa in chiaro **solo**: `numeration`, `TipoDocumento`, `RegimeFiscale`, `ei_code`, `ei_data.payment_method`, content type dell'XML, segni (`+`, `-`, `0`), nomi dei campi presenti e confronti sì/no. Mai token, nomi, partite IVA, numeri di fattura o importi. Legge:
 
@@ -76,11 +76,13 @@ Verificati sulla versione in `uv.lock`:
   | elenco `type=self_supplier_invoice&fieldset=detailed&per_page=5` | per ogni documento: `ei_data`, `numeration`, `items_list`, `payments_list` presenti sì/no |
   | dettaglio della spesa | `entity.id` presente sì/no, `currency.id` |
 
-- [ ] **Step 2: L'utente lo lancia** nel proprio terminale e riporta l'output.
+- [x] **Step 2: L'utente lo lancia** nel proprio terminale e riporta l'output.
 
-- [ ] **Step 3: Scrivere gli esiti nella spec**: la colonna "Ipotesi fino ad allora" diventa "Esito", con il valore letto. Se il fornitore sta tra i clienti, o l'elenco non riporta `ei_data`, fermarsi: cambiano ricerca o controllo dei duplicati, quindi si aggiorna la spec e la approva l'utente. Se l'autofattura del pannello non riporta la fattura originale, il controllo dei duplicati vale solo per i TD17 del tool: lo dice la descrizione (task 6).
+- [x] **Step 3: Scrivere gli esiti nella spec**: la colonna "Ipotesi fino ad allora" diventa "Esito", con il valore letto. Se il fornitore sta tra i clienti, o l'elenco non riporta `ei_data`, fermarsi: cambiano ricerca o controllo dei duplicati, quindi si aggiorna la spec e la approva l'utente. Se l'autofattura del pannello non riporta la fattura originale, il controllo dei duplicati vale solo per i TD17 del tool: lo dice la descrizione (task 6).
 
-- [ ] **Step 4: Commit** — `docs: esiti del passo 0 per le autofatture TD17 (#20)`
+- [x] **Step 4: Commit** — `docs: esiti del passo 0 per le autofatture TD17 (#20)`
+
+**Esito** (dettagli nella spec): il riferimento originale sta in `ei_raw`, non in `ei_data`; il codice destinatario è `M5UXCR1`; l'elenco riporta `ei_raw`. Le altre ipotesi reggono. I task seguenti sono già aggiornati.
 
 ---
 
@@ -97,14 +99,18 @@ Verificati sulla versione in `uv.lock`:
 - Produces:
   - `_verify_e_invoice(document_id: int) -> tuple[bool | None, list[str]]`: `(True, [])` solo se `data.success is True`; `(False, errori)` con 422 o `success` falso; `(None, [motivo])` per ogni altra eccezione o risposta. Non solleva mai.
   - `_read_e_invoice_xml(document_id: int) -> dict`: `{"td_code": str | None, "references": list[tuple[str, str | None]], "taxable": float}`. I riferimenti sono le coppie `IdDocumento`/`Data` di `DatiFattureCollegate`, `taxable` la somma di `ImponibileImporto`. Solleva se l'XML non si scarica o non si legge.
-  - `_original_reference(doc: dict) -> tuple[str | None, str | None]`: numero senza spazi ai bordi e data ISO salvati sul documento. È l'unico punto che sa dove stanno.
+  - `_original_references(doc: dict) -> list[tuple[str, str | None]]`: numero senza spazi ai bordi e data ISO di ogni fattura collegata in `ei_raw`. È l'unico punto che sa dove stanno.
   - `_self_invoice_xml_error(doc: dict, xml: dict) -> str | None`: motivo per non inviare un `self_supplier_invoice`.
 
 - [ ] **Step 1: Creare il file di test** con il fixture `server_module` copiato da `tests/test_tools_payments.py` (serve il mock di `list_vat_types`) e questi helper:
 
 ```python
-SELF_RAW = {"FatturaElettronicaBody": {"DatiGenerali": {
-    "DatiGeneraliDocumento": {"TipoDocumento": "TD17"}}}}
+def _raw(td="TD17", refs=(("INV-1", "2026-03-05"),)):
+    """ei_raw come lo salva il pannello."""
+    linked = [{"IdDocumento": n, **({"Data": d} if d else {})} for n, d in refs]
+    return {"FatturaElettronicaBody": {"DatiGenerali": {
+        "DatiGeneraliDocumento": {"TipoDocumento": td},
+        **({"DatiFattureCollegate": linked} if linked else {})}}}
 
 
 def _self_doc(**over):
@@ -115,9 +121,8 @@ def _self_doc(**over):
         "entity": {"id": 7, "name": "Example Cloud Ltd", "vat_number": "IE0000000X"},
         "items_list": [{"name": "Servizio", "qty": 1, "net_price": 100.0, "vat": {"id": 0}}],
         "payments_list": [{"amount": 122.0, "due_date": "2026-03-20", "status": "reversed"}],
-        "ei_data": {"payment_method": "MP05", "invoice_number": "INV-1",
-                    "invoice_date": "2026-03-05"},
-        "ei_raw": SELF_RAW,
+        "ei_data": {"payment_method": "MP05"},
+        "ei_raw": _raw(),
     }
     doc.update(over)
     return IssuedDocument.from_dict({k: v for k, v in doc.items() if v is not None}).to_dict()
@@ -198,7 +203,7 @@ def test_send_to_sdi_does_not_send_what_it_could_not_verify(server_module, verif
     ({"ei_raw": None}, _xml(td="TD01")),
     ({}, _xml(td="TD18")),                                    # diverso dal codice salvato
     ({}, _xml(refs=())),                                      # senza riferimento
-    ({"ei_data": {"payment_method": "MP05"}}, _xml(refs=())),
+    ({"ei_raw": _raw(refs=())}, _xml(refs=())),
     ({}, _xml(refs=(("INV-2", "2026-03-05"),))),              # numero diverso
     ({}, _xml(refs=(("INV-1", "2026-03-06"),))),              # data diversa
     ({}, "non è xml"),
@@ -224,7 +229,7 @@ def test_send_to_sdi_sends_a_coherent_self_invoice(server_module, doc, xml):
 
 - [ ] **Step 3: Eseguirli** — `uv run --frozen --with pytest pytest -q tests/test_tools_self_invoices.py`. Atteso: falliscono gli invii da `discarded` ed `error`, l'XML non valido, la verifica non riuscita e l'XML sbagliato.
 
-- [ ] **Step 4: Scrivere gli helper e usarli in `send_to_sdi`**, in quest'ordine: stato, `_verify_e_invoice`, poi per `self_supplier_invoice` `_read_e_invoice_xml` e `_self_invoice_xml_error`, infine l'invio. I nodi si cercano con `{*}` (`.//{*}DatiGeneraliDocumento/{*}TipoDocumento`): la radice ha un namespace e i figli no. `_self_invoice_xml_error` rifiuta, nell'ordine: codice assente o `TD01`; codice diverso da quello in `ei_raw`, se c'è; `TD17` senza riferimenti; riferimento salvato assente dall'XML (solo il numero, se la data non è salvata). Il rifiuto per XML non valido porta `xml_errors`; una lettura fallita dice di riprovare e che non è stato inviato nulla.
+- [ ] **Step 4: Scrivere gli helper e usarli in `send_to_sdi`**, in quest'ordine: stato, `_verify_e_invoice`, poi per `self_supplier_invoice` `_read_e_invoice_xml` e `_self_invoice_xml_error`, infine l'invio. I nodi si cercano con `{*}` (`.//{*}DatiGeneraliDocumento/{*}TipoDocumento`): la radice ha un namespace e i figli no. `_self_invoice_xml_error` rifiuta, nell'ordine: codice assente o `TD01`; codice diverso da quello in `ei_raw`, se c'è; `TD17` senza riferimenti; un riferimento salvato assente dall'XML (solo il numero, se la data non è salvata). Il rifiuto per XML non valido porta `xml_errors`; una lettura fallita dice di riprovare e che non è stato inviato nulla.
 
 - [ ] **Step 5: Aggiornare descrizione, manifest, README e CHANGELOG.** La descrizione del tool dice: che verifica l'XML prima di inviare; che un XML non valido si corregge, mentre una verifica non riuscita si riprova; che accetta anche documenti `discarded` ed `error`. Nel CHANGELOG: `- CHANGE:` per la verifica su **tutti** i documenti (se non risponde, nessuna fattura parte) e `- FIX:` per il reinvio degli scarti.
 
@@ -332,10 +337,11 @@ def test_a_self_invoice_is_neither_collected_nor_paid(server_module, doc_type):
 
 
 def test_get_invoice_reports_the_e_invoice_fields(server_module):
-    payload, _ = _call(server_module, "get_invoice", {"document_id": 42}, _self_doc())
+    doc = _self_doc(ei_data={"payment_method": "MP05", "invoice_date": "2026-03-05"})
+    payload, _ = _call(server_module, "get_invoice", {"document_id": 42}, doc)
     assert payload["numeration"] == "Autofattura"
-    assert payload["ei_data"]["invoice_date"] == "2026-03-05"
-    assert payload["ei_raw"] == SELF_RAW
+    assert payload["ei_data"]["invoice_date"] == "2026-03-05"  # date, non str, nell'SDK
+    assert payload["ei_raw"] == _raw()
 
 
 def test_get_invoice_omits_them_when_absent(server_module):
@@ -373,10 +379,10 @@ def test_a_self_invoice_is_not_rewritten(server_module, name, arguments, doc):
 
 **Interfaces:**
 
-- Consumes: `_original_reference` (task 2), `_all_pages`, `get_total_from_doc`.
+- Consumes: `_original_references` (task 2), `_all_pages`, `get_total_from_doc`.
 - Produces:
   - `_resolve_supplier(supplier_id: int | None, entity: dict) -> tuple[dict | None, str | None, list[dict]]`: fornitore, errore, candidati `{"id", "name"}`.
-  - `_entity_of_supplier(supplier: dict) -> dict`: l'anagrafica da copiare nel documento. Prende da `supplier` i campi non vuoti tra `id`, `name`, `vat_number`, `tax_code`, `address_street`, `address_city`, `address_postal_code`, `address_province` e `country`, e aggiunge `ei_code: "0000000"`. Non si riusa `build_entity_from_client`: cerca il codice destinatario tra i **clienti**, dove lo stesso id è un'altra azienda.
+  - `_entity_of_supplier(supplier: dict) -> dict`: l'anagrafica da copiare nel documento. Prende da `supplier` i campi non vuoti tra `id`, `name`, `vat_number`, `tax_code`, `address_street`, `address_city`, `address_postal_code`, `address_province` e `country`, e aggiunge `ei_code: "M5UXCR1"`, perché il destinatario è l'azienda. Non si riusa `build_entity_from_client`: cerca il codice destinatario tra i **clienti**, dove lo stesso id è un'altra azienda.
   - `_self_invoices_since(year: int) -> tuple[list[dict], bool]`: documenti con `date >= '{year}-01-01'`, `fieldset="detailed"`, e il flag di elenco troncato.
   - `_duplicate_self_invoice(documents, *, number: str, date: datetime.date, supplier: dict, negative: bool) -> dict | None`
   - `_latest_numeration(documents) -> str | None`
@@ -408,8 +414,13 @@ def test_duplicate_key(server_module, number, date, found):
 
 
 def test_duplicate_across_new_year(server_module):
-    doc = _self_doc(ei_data={"invoice_number": "INV-1", "invoice_date": "2025-12-30"})
+    doc = _self_doc(ei_raw=_raw(refs=(("INV-1", "2025-12-30"),)))
     assert _duplicate(server_module, [doc], date="2026-01-03")
+
+
+def test_duplicate_looks_at_every_linked_invoice(server_module):
+    doc = _self_doc(ei_raw=_raw(refs=(("INV-0", "2026-02-05"), ("INV-1", "2026-03-05"))))
+    assert _duplicate(server_module, [doc])
 
 
 def test_duplicate_ignores_the_opposite_sign(server_module):
@@ -428,13 +439,13 @@ def test_duplicate_matches_the_supplier_on_any_key(server_module, entity, found)
 
 
 def test_doubt_counts_as_a_duplicate(server_module):
-    undated = _self_doc(ei_data={"invoice_number": "INV-1"})
+    undated = _self_doc(ei_raw=_raw(refs=(("INV-1", None),)))
     assert _duplicate(server_module, [undated], date="2024-01-01")
     assert _duplicate(server_module, [_self_doc(payments_list=None)], negative=True)
 
 
 def test_incomplete_self_invoices_are_skipped(server_module):
-    bare = _self_doc(ei_data=None, payments_list=None, numeration=None, entity=None,
+    bare = _self_doc(ei_raw=None, payments_list=None, numeration=None, entity=None,
                      date="2026-05-01")
     assert _duplicate(server_module, [bare]) is None
     assert server_module._latest_numeration([_self_doc(), bare]) == "Autofattura"
@@ -481,7 +492,7 @@ def test_create_self_invoice_body(server_module):
     assert body["type"] == "self_supplier_invoice" and body["e_invoice"] is True
     assert body["date"] == "2026-03-20" and body["numeration"] == "Autofattura"
     assert "number" not in body
-    assert body["entity"] == {**SUPPLIER, "ei_code": "0000000"}
+    assert body["entity"] == {**SUPPLIER, "ei_code": "M5UXCR1"}
     assert body["items_list"][0]["qty"] == 1
     assert body["items_list"][0]["net_price"] == 100.0
     assert body["items_list"][0]["vat"] == {"id": 0}  # il 22% attivo in VAT_TYPES
@@ -489,11 +500,11 @@ def test_create_self_invoice_body(server_module):
         "integrazione/autofattura per acquisto servizi dall'estero"
     assert body["payments_list"] == [
         {"amount": 122.0, "due_date": "2026-03-20", "status": "reversed"}]
-    assert body["ei_data"] == {"payment_method": "MP05", "invoice_number": "INV-1",
-                               "invoice_date": "2026-03-05"}
+    assert body["ei_data"] == {"payment_method": "MP05"}
     raw = body["ei_raw"]
-    assert raw["FatturaElettronicaBody"]["DatiGenerali"]["DatiGeneraliDocumento"] == \
-        {"TipoDocumento": "TD17"}
+    assert raw["FatturaElettronicaBody"]["DatiGenerali"] == {
+        "DatiGeneraliDocumento": {"TipoDocumento": "TD17"},
+        "DatiFattureCollegate": [{"IdDocumento": "INV-1", "Data": "2026-03-05"}]}
     assert raw["FatturaElettronicaHeader"]["CedentePrestatore"]["DatiAnagrafici"] == \
         {"RegimeFiscale": "RF01"}
     assert (payload["amount_net"], payload["amount_vat"], payload["total"]) == (100.0, 22.0, 122.0)
@@ -652,7 +663,7 @@ uv run --frozen python -c "import asyncio, server; print(asyncio.run(server.call
 
   Poi rilegge la bozza con lo stesso comando e `get_invoice`. Si confronta con un'autofattura del pannello: serie, codice, regime, riferimento, rata, importi. Ogni valore reale resta fuori da PR e commit.
 
-- [ ] **Step 4: Decidere su `ei_raw`.** Se `get_invoice` non lo riporta, FIC non lo conserva: in `_self_invoice_xml_error` si accetta solo `TD17`, l'ultimo caso di `test_send_to_sdi_sends_a_coherent_self_invoice` passa tra i rifiuti, e descrizione e spec lo dicono.
+- [ ] **Step 4: Decidere su `ei_raw`.** Se `get_invoice` non lo riporta, FIC non lo conserva: il controllo dei duplicati non vede i TD17 del tool, quindi ci si ferma e si rivede la spec con l'utente; inoltre in `_self_invoice_xml_error` si accetta solo `TD17`, l'ultimo caso di `test_send_to_sdi_sends_a_coherent_self_invoice` passa tra i rifiuti, e descrizione e spec lo dicono.
 
 - [ ] **Step 5: PR** verso `main-ctmobi`, titolo `feat: autofatture TD17, bozza, invio e scarti (#20)`, dopo `python3 scripts/release_tools.py check-pr --title "..." --base-ref origin/main-ctmobi`. La issue 20 resta aperta: manca la parte 2.
 

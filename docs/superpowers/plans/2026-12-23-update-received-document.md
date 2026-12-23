@@ -38,7 +38,7 @@ Verificati sulla versione in `uv.lock`. Per questo i test usano `ReceivedDocumen
 ## Review Focus
 
 1. Testo copiato da un PDF, con uno spazio speciale o un carattere invisibile: rifiuto che nomina il campo, prima ancora di leggere. (Task 3)
-2. Partita IVA segnaposto (`-`) già sul documento: vale come assente, quindi il nome si corregge senza doverla ripassare. (Task 2)
+2. Partita IVA segnaposto (`-`) già sul documento: vale come assente, quindi il nome si corregge senza doverla ripassare, e il `-` non compare né tra i campi rimossi né negli avvisi. (Task 2 e 4)
 3. Piano a più rate con stati e conti diversi: si rimandano tutte, comprese le `reversed`. (Task 3)
 4. FIC riporta `0` o una lista vuota dove prima il campo mancava: nessun falso avviso. (Task 4)
 5. Stesso numero di fattura da un fornitore diverso: non è un doppione. (Task 5)
@@ -88,7 +88,7 @@ for i in map(int, sys.argv[1:]):
   - `_text_key(value: str | None) -> str`: solo lettere e cifre, `casefold()`; `""` per `None`.
   - `_same_vat_number(a: str | None, b: str | None) -> bool`: chiavi uguali, oppure una è l'altra preceduta da due lettere. Con una chiave vuota è `False`.
   - `_same_supplier(a: dict, b: dict) -> bool`: due `entity` con lo stesso nome (chiave non vuota) o la stessa partita IVA.
-  - `_corrected_supplier(stored: dict | None, name: str | None, vat_number: str | None) -> tuple[dict | None, list[str], str | None]`: `entity` da inviare, campi rimossi in ordine alfabetico, errore. Applica la tabella della spec; l'errore nomina l'argomento che manca. I campi salvati senza valore non contano come rimossi.
+  - `_corrected_supplier(stored: dict | None, name: str | None, vat_number: str | None) -> tuple[dict | None, list[str], str | None]`: `entity` da inviare, campi rimossi in ordine alfabetico, errore. Applica la tabella della spec; l'errore nomina l'argomento che manca. Un campo salvato vuoto, o con un segnaposto senza lettere né cifre come `-`, non conta tra i rimossi.
 
 - [ ] **Step 1: Creare il file di test**
 
@@ -187,6 +187,8 @@ def test_corrected_supplier_lists_the_removed_fields(server_module):
     stored = _doc().to_dict()["entity"]
     assert server_module._corrected_supplier(stored, *NEW.values())[1] == ["address_city", "id", "tax_code"]
     assert server_module._corrected_supplier(stored, "Acme S.r.l.", None)[1] == []
+    placeholder = {**NO_VAT, "vat_number": "-"}
+    assert server_module._corrected_supplier(placeholder, "Beta Ltd", None)[1] == ["address_city", "id"]
 ```
 
 - [ ] **Step 2: Eseguirlo.** Atteso: tutti falliti con `AttributeError` sugli helper.
@@ -345,7 +347,7 @@ def test_update_received_document_is_annotated(server_module):
 - [ ] **Step 5: `manifest.json`, `README.md`, `CHANGELOG.md`**
   - manifest, dopo `create_received_document`: `"Correct the supplier invoice number, supplier name or supplier VAT number of a recorded received document. Refuses documents received through SDI and locked ones."`
   - README: riga in tabella dopo `create_received_document`; il numero in `## Features (N tools)` aumenta di uno rispetto a quello che c'è (la issue 20 può averlo già cambiato); una sezione breve `## Correcting a received document` dopo quella sui pagamenti, con la tabella dei casi del fornitore, i rifiuti e i significati di `changes`, `removed_supplier_fields` e `warning`.
-  - CHANGELOG, sotto `## Unreleased` in cima: `- NEW: \`update_received_document\` …`
+  - CHANGELOG, sotto `## Unreleased`; se manca si crea subito sotto `# Changelog`, mai sotto una versione già uscita: `- NEW: \`update_received_document\` …`
 
 - [ ] **Step 6: Eseguire il file di test.** Atteso: tutti superati.
 - [ ] **Step 7: Commit** — `feat: update_received_document corregge numero e fornitore (#22)`
@@ -365,9 +367,10 @@ Regole, una frase di avviso per gruppo, con i nomi dei campi separati da virgola
 
 | Gruppo | Quando |
 | --- | --- |
-| non salvati come richiesto | valore riletto diverso da quello in `wanted`. Per la partita IVA basta che coincida `_text_key`, ma se è rimasta identica a prima si segnala |
+| non salvati come richiesto (`Non salvati come richiesto: …`) | valore riletto diverso da quello in `wanted`. Per la partita IVA basta che coincida `_text_key` |
+| partita IVA rimasta com'era | è in `wanted`, ha la stessa `_text_key` del valore riletto, e questo è identico a prima. Non si può sapere se FIC ha ignorato il PUT o ha riportato il valore alla sua forma, e il testo lo dice: `supplier_vat_number è rimasta com'era: FattureInCloud può aver ignorato la modifica o aver riportato il valore alla sua forma.` |
 | dati del vecchio fornitore rimasti | un campo di `removed` riletto con il valore di prima |
-| cambiati senza richiesta | i tre campi correggibili fuori da `wanted` e da `removed`; gli altri campi di `entity` inviati; ogni altra chiave di `to_dict()` tranne `updated_at` e `attachment_token`; le rate confrontate con `_payment_entry` senza `id`. `0`, lista vuota e campo assente si equivalgono |
+| cambiati senza richiesta | i tre campi correggibili fuori da `wanted` e da `removed`; gli altri campi di `entity` inviati; ogni altra chiave di `to_dict()` tranne `updated_at` e `attachment_token`; le rate confrontate con `_payment_entry` senza `id`. `0`, lista vuota e campo assente si equivalgono; nei dati del fornitore anche un segnaposto come `-` |
 | allegato perso | `attachment_url` c'era prima e non c'è dopo |
 
 - [ ] **Step 1: Aggiungere i test**
@@ -385,10 +388,11 @@ Regole, una frase di avviso per gruppo, con i nomi dei campi separati da virgola
     (NUMBER, {**NUMBER, "category": None}, "category"),
     (NUMBER, {**NUMBER, "payments_list": [{**RATE, "status": "not_paid"}]}, "payments_list"),
     (NUMBER, {**NUMBER, "attachment_url": None}, "allegato"),
-    # partita IVA: prefisso del paese perso, oppure rimasta identica
+    # partita IVA: prefisso del paese perso, non salvata, oppure cambiata solo nella forma e rimasta identica
     ({"supplier_name": "Acme SRL", "supplier_vat_number": "FR00000000001"},
      {"entity": {**ACME, "vat_number": "00000000001"}}, "supplier_vat_number"),
-    ({"supplier_vat_number": "IT 00000000001"}, {}, "supplier_vat_number"),
+    ({"supplier_name": "Acme SRL", "supplier_vat_number": "IT00000000002"}, {}, "Non salvati"),
+    ({"supplier_vat_number": "IT 00000000001"}, {}, "può aver ignorato"),
 ])
 def test_unexpected_differences_are_reported(server_module, arguments, after, words):
     result, _ = _update(server_module, _doc(), _doc(**after), **arguments)
@@ -410,9 +414,22 @@ def test_unexpected_differences_are_reported(server_module, arguments, after, wo
 def test_expected_differences_are_not_reported(server_module, arguments, after):
     result, _ = _update(server_module, _doc(), _doc(**after), **arguments)
     assert result["success"] is True and "warning" not in result
+
+
+def test_a_vat_number_kept_in_its_stored_form_is_not_called_lost(server_module):
+    result, _ = _update(server_module, _doc(), _doc(), supplier_vat_number="IT 00000000001")
+    assert "Non salvati" not in result["warning"]
+
+
+@pytest.mark.parametrize("after", [{"name": "Beta Ltd"}, {"name": "Beta Ltd", "vat_number": "-"}])
+def test_a_placeholder_vat_number_is_not_reported(server_module, after):
+    before = _doc(entity={**NO_VAT, "vat_number": "-"})
+    result, _ = _update(server_module, before, _doc(entity=after), supplier_name="Beta Ltd")
+    assert result["removed_supplier_fields"] == ["address_city", "id"]
+    assert "warning" not in result
 ```
 
-- [ ] **Step 2: Eseguirli.** Atteso: `test_unexpected_differences_are_reported` fallisce con `KeyError: 'warning'`; l'altro passa già.
+- [ ] **Step 2: Eseguirli.** Atteso: `test_unexpected_differences_are_reported` e `test_a_vat_number_kept_in_its_stored_form_is_not_called_lost` falliscono con `KeyError: 'warning'`; gli altri passano già.
 - [ ] **Step 3: Scrivere l'helper e chiamarlo** dentro il `try` della rilettura: un errore qui è un avviso, non un fallimento.
 - [ ] **Step 4: Rieseguire il file.** Atteso: tutti superati.
 - [ ] **Step 5: Commit** — `feat: avvisi quando il ricevuto riletto non è quello atteso (#22)`

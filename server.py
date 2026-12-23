@@ -446,8 +446,10 @@ def _received_update_warnings(before, after, entity, wanted, removed):
 
     changed = [f for f in ("supplier_name", "supplier_vat_number")
                if f not in wanted and supplier_differs(old_values[f], new_values[f])]
-    changed += [f"entity.{k}" for k in sorted(entity.keys() - _NOT_SUPPLIER_DATA - {"name", "vat_number"})
-                if supplier_differs(entity[k], new_entity.get(k))]
+    # both sides: data nobody sent may show up, such as a link to the registry
+    others = (entity.keys() | new_entity.keys()) - _NOT_SUPPLIER_DATA - {"name", "vat_number"}
+    changed += [f"entity.{k}" for k in sorted(others - set(leftover))
+                if supplier_differs(entity.get(k), new_entity.get(k))]
     elsewhere = {"entity", "payments_list", "updated_at", "attachment_token"} | wanted.keys()
     changed += [k for k in sorted((old.keys() | new.keys()) - elsewhere)
                 if differ(old.get(k), new.get(k))]
@@ -487,7 +489,8 @@ def _received_twin_warning(doc_id, doc_type, number, entity):
             q=f"invoice_number = '{number}'", fieldset="detailed")
         found = [d.to_dict() for d in docs]
         twins = [f"ID {d.get('id')} del {d.get('date')}" for d in found
-                 if d.get("id") != doc_id and _same_supplier(entity, d.get("entity") or {})]
+                 if d.get("id") != doc_id and _same_text(d.get("invoice_number"), number)
+                 and _same_supplier(entity, d.get("entity") or {})]
     except Exception as e:
         print(f"[update_received_document] ricerca dei doppioni fallita: {e!r}", file=sys.stderr)
         return "Ricerca dei doppioni non riuscita: controlla che la fattura non sia registrata due volte."

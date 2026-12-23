@@ -55,6 +55,16 @@ def test_same_vat_number(server_module, a, b, same):
     assert server_module._same_vat_number(a, b) is same
 
 
+@pytest.mark.parametrize("a, b, same", [
+    ({"name": "Acme SRL"}, {"name": "ACME S.r.l.", "vat_number": "IT1"}, True),
+    ({"name": "Acme", "vat_number": "IT1"}, {"name": "Acme Italia", "vat_number": "1"}, True),
+    ({"name": "Acme", "vat_number": "IT1"}, {"name": "Beta", "vat_number": "IT2"}, False),
+    ({"vat_number": "IT1"}, {"name": "-"}, False),
+])
+def test_same_supplier(server_module, a, b, same):
+    assert server_module._same_supplier(a, b) is same
+
+
 @pytest.mark.parametrize("stored, name, vat, expected", [
     # partita IVA sul documento
     (ACME, None, None, ACME),
@@ -74,6 +84,7 @@ def test_same_vat_number(server_module, a, b, same):
     (NO_NAME, "Beta Ltd", None, "supplier_vat_number"),
     (NO_NAME, "Beta Ltd", "IE0000002X", NEW),
     (NO_NAME, "Acme", "IT1", {**NO_NAME, "name": "Acme"}),
+    (NO_NAME, None, "IT2", "supplier_name"),
     # nessun fornitore
     (None, "Beta Ltd", None, {"name": "Beta Ltd"}),
     (None, "Beta Ltd", "IE0000002X", NEW),
@@ -131,6 +142,11 @@ def test_number_only_echoes_the_rest(server_module):
         "changes": {"invoice_number": {"old": "OLD-1", "new": "FT 12/A"}},
         "message": "Documento ricevuto 99 aggiornato: invoice_number.",
     }
+
+
+def test_changes_report_what_was_stored_not_what_was_sent(server_module):
+    result, _ = _update(server_module, _doc(), _doc(invoice_number="FT-1/2026"), **NUMBER)
+    assert result["changes"] == {"invoice_number": {"old": "OLD-1", "new": "FT-1/2026"}}
 
 
 def test_new_supplier_does_not_inherit_the_old_one(server_module):
@@ -220,6 +236,8 @@ def test_update_received_document_is_annotated(server_module):
     (NUMBER, {}, "invoice_number"),
     ({"supplier_name": "Acme S.r.l."}, {"entity": {**ACME, "name": "ACME S.R.L."}}, "supplier_name"),
     (SUPPLIER, {"entity": {**ACME, **NEW}}, "address_city, id, tax_code"),  # fornitori fusi
+    # dati che nessuno ha inviato, per esempio un collegamento all'anagrafica
+    (SUPPLIER, {"entity": {**NEW, "id": 55, "country": "Irlanda"}}, "entity.country, entity.id"),
     (NUMBER, {**NUMBER, "entity": NO_VAT}, "supplier_vat_number"),
     (NUMBER, {**NUMBER, "entity": {**ACME, "id": None}}, "id"),
     (NUMBER, {**NUMBER, "items_list": []}, "items_list"),
@@ -281,6 +299,13 @@ def test_a_twin_is_reported_even_when_only_the_supplier_changes(server_module):
 def test_the_same_number_from_another_supplier_is_not_a_twin(server_module):
     itself, other = _doc(entity=NEW), _doc(id=50, entity={"name": "Gamma"})
     result, _ = _update(server_module, _doc(), itself, twins=[itself, other], **SUPPLIER)
+    assert result["success"] is True and "warning" not in result
+
+
+def test_a_result_with_another_number_is_not_a_twin(server_module):
+    # il filtro di FattureInCloud non è documentato fino a questo punto
+    other = _doc(id=50, invoice_number="ZZ-9")
+    result, _ = _update(server_module, _doc(), _doc(**NUMBER), twins=[other], **NUMBER)
     assert result["success"] is True and "warning" not in result
 
 

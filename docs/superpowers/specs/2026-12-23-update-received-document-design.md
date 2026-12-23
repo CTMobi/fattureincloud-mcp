@@ -46,7 +46,8 @@ dell'utente prima di eseguire, e dice di passare anche la partita IVA quando si 
 
 ## Flusso
 
-1. **Validazione.** Nessun campo, oppure un valore vuoto o non stringa: rifiuto.
+1. **Validazione.** Nessun campo, oppure un valore vuoto, non stringa o con caratteri di
+   controllo (`\n`, `\t`), di solito un errore di copia e incolla: rifiuto.
 2. **Lettura** del documento (`fieldset="detailed"`).
 3. **Rifiuti**, prima di scrivere:
    - `e_invoice` vero: numero e fornitore vengono dall'XML dello SDI. Rifiuto anche se l'API
@@ -86,6 +87,9 @@ azienda. Se cambia solo il numero, `entity` si rimanda com'è salvata.
   da una delle due. `DE123` e `123` coincidono, `DE123` e `FR123` no.
 - **Limite:** due aziende diverse con lo stesso nome risultano una sola, e i dati della prima
   restano. `changes` mostra comunque la partita IVA vecchia e la nuova.
+- **Partita IVA salvata ma nessun nome:** un nome passato conta come diverso. Da solo è
+  rifiutato, con una partita IVA diversa indica un'altra azienda: la partita IVA è l'unico dato
+  da confrontare, e un rifiuto non avrebbe altro da chiedere.
 - **Documento senza fornitore:** `set_payment` in quel caso omette `entity` e lascia decidere
   all'API. Qui si rifiuta prima, perché il nome si può chiedere.
 
@@ -112,12 +116,13 @@ Il `warning` raccoglie:
   costo, righe, rate (senza contare gli `id` delle rate e `updated_at`);
 - allegato presente prima e assente dopo;
 - un altro ricevuto dello stesso tipo con stesso numero e stesso fornitore, con id e data:
-  può essere una doppia registrazione. Si cerca con `q=invoice_number = '…'`, il fornitore si
-  confronta qui con le regole di sopra. Il documento appena corretto si esclude per `id`,
-  perché la ricerca trova anche lui;
-- ricerca dei doppioni non riuscita, o saltata perché il numero contiene un apostrofo, `\` o
-  caratteri di controllo. La sintassi di `q` non dice come scriverli, e un numero non deve
-  poter cambiare il filtro.
+  può essere una doppia registrazione. La ricerca parte dopo ogni scrittura, anche se cambia
+  solo il fornitore, purché il documento abbia un numero. Si cerca con
+  `q=invoice_number = '…'`, il fornitore si confronta qui con le regole di sopra. Il documento
+  appena corretto si esclude per `id`, perché la ricerca trova anche lui;
+- ricerca dei doppioni non riuscita, o saltata perché il numero contiene un apostrofo, `\` o,
+  se era già sul documento, caratteri di controllo. La sintassi di `q` non dice come scriverli,
+  e un numero non deve poter cambiare il filtro.
 
 Dopo il PUT un errore di rilettura o di ricerca non diventa mai un fallimento: la scrittura
 c'è stata, la risposta resta `success: true` e lo dice nel `warning`. Se fallisce la rilettura
@@ -171,17 +176,19 @@ fornitori si fondono, il design si rivede prima del merge.
 Ogni test di scrittura controlla anche il corpo inviato, non solo la risposta.
 
 - Solo numero: fornitore, rate e tipo inviati come salvati, righe non inviate.
-- Ogni riga della tabella del fornitore, più i campi rimossi in risposta.
+- Ogni riga della tabella del fornitore, il documento con partita IVA e senza nome, i campi
+  rimossi in risposta.
 - Confronto delle partite IVA con spazi, minuscole, punteggiatura e prefisso (`DE123` con `123` e
   con `FR123`); confronto dei nomi con maiuscole e punteggiatura.
 - `passive_credit_note` conserva il tipo; rata pagata conserva stato, data e conto; una rata
   `reversed` resta tale.
-- Rifiuti senza scrittura: nessun campo, valore vuoto, `e_invoice` vero o assente, `locked`.
+- Rifiuti senza scrittura: nessun campo, valore vuoto o con caratteri di controllo in ognuno dei
+  tre campi, `e_invoice` vero o assente, `locked`.
 - `e_invoice: false` esplicito, con `locked` assente: la scrittura parte.
 - Valori uguali: nessuna scrittura. `SRL` corretto in `S.r.l.`: la scrittura parte.
 - PUT che fallisce (`ApiException`): errore, nessuna rilettura.
-- Doppioni: il documento stesso non viene segnalato; con apostrofo, `\` o caratteri di controllo
-  nel numero la ricerca non parte.
+- Doppioni: segnalato anche se cambia solo il fornitore; il documento stesso non viene
+  segnalato; con apostrofo, `\` o caratteri di controllo nel numero la ricerca non parte.
 - `warning`: righe sparite, importo cambiato, vecchio fornitore rimasto, allegato perso,
   doppione, ricerca fallita.
 - Rilettura fallita: `success: true`, `warning`, `requested` al posto di `new`.

@@ -47,7 +47,9 @@ def _self_doc(**over):
     return IssuedDocument.from_dict({k: v for k, v in doc.items() if v is not None}).to_dict()
 
 
-def _xml(td="TD17", refs=(("INV-1", "2026-03-05"),), taxable="100.00", country="IE"):
+def _xml(td="TD17", refs=(("INV-1", "2026-03-05"),), taxable="100.00", country="IE", tax=None):
+    """XML di FIC; senza `tax` l'imposta è il 22% dell'imponibile."""
+    tax = f"{float(taxable) * 0.22:.2f}" if tax is None else tax
     linked = "".join(f"<DatiFattureCollegate><IdDocumento>{n}</IdDocumento><Data>{d}</Data>"
                      "</DatiFattureCollegate>" for n, d in refs)
     return ('<?xml version="1.0" encoding="UTF-8"?>'
@@ -59,7 +61,7 @@ def _xml(td="TD17", refs=(("INV-1", "2026-03-05"),), taxable="100.00", country="
             "<FatturaElettronicaBody><DatiGenerali>"
             f"<DatiGeneraliDocumento><TipoDocumento>{td}</TipoDocumento></DatiGeneraliDocumento>"
             f"{linked}</DatiGenerali><DatiBeniServizi><DatiRiepilogo><ImponibileImporto>{taxable}"
-            "</ImponibileImporto></DatiRiepilogo></DatiBeniServizi></FatturaElettronicaBody>"
+            f"</ImponibileImporto><Imposta>{tax}</Imposta></DatiRiepilogo></DatiBeniServizi></FatturaElettronicaBody>"
             "</p:FatturaElettronica>")
 
 

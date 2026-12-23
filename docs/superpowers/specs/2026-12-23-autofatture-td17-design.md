@@ -136,7 +136,8 @@ Annotazione `_ann()`, come `create_invoice`.
 **Fornitore.** Le spese create dal server portano il nome e a volte la partita IVA, ma lo
 SDI vuole indirizzo e paese. I dati si leggono dall'anagrafica fornitori: per
 `supplier_id` se passato, poi per l'id sulla spesa, per partita IVA, infine per nome
-identico. Zero o più risultati: rifiuto con i candidati (id e nome). Se mancano paese,
+identico. Un nome identico con un'altra partita IVA è un'altra azienda e non vale. Zero o
+più risultati: rifiuto con i candidati (id e nome). Se mancano paese,
 indirizzo o città, rifiuto con l'elenco dei campi da completare nel pannello. Si legge
 sempre dal vivo, senza cache: l'utente corregge l'anagrafica e riprova subito.
 
@@ -219,8 +220,8 @@ suo non ne ha): senza, una rete ferma non farebbe mai arrivare l'id della bozza.
 
 La risposta riporta id, numero, serie, data, fornitore, netto, IVA, totale,
 `ei_status`, riferimento originale, esito della verifica con gli errori, codice TD
-letto dall'XML. Se l'XML non è valido, o codice, riferimento o imponibile non sono quelli
-attesi, `warning` dice di non inviare e di eliminare la bozza con `delete_invoice`. È
+letto dall'XML. Se l'XML non è valido, o codice, riferimento, imponibile o IVA (oltre un
+centesimo di arrotondamento) non sono quelli attesi, `warning` dice di non inviare e di eliminare la bozza con `delete_invoice`. È
 l'unico punto in cui il riferimento si confronta con quello richiesto: il valore atteso non
 si salva da nessuna parte.
 
@@ -247,7 +248,8 @@ In quel caso l'esito della verifica è `null` e `warning` lo spiega.
 - Rifiuta comunque un codice che non è di autofattura, anche se è quello salvato: FIC
   ammette su questo tipo pure TD01, TD04 o TD24. Un TD01 qui è un TD17 a cui manca
   `ei_raw`, e una nota di credito estera è un TD17 negativo, non un TD04. Passano TD16,
-  TD17, TD18, TD19, TD20, TD22, TD23 e TD28; gli altri si inviano dal pannello.
+  TD17, TD18, TD19, TD20, TD22, TD23, TD28 e TD29; gli altri si inviano dal pannello. Il
+  TD21 è fuori perché lì il cedente siamo noi: con un fornitore è lo scarto SDI 00472.
 - Rifiuta un TD17 senza riferimento alla fattura originale.
 - Rifiuta un TD17, TD18, TD19 o TD28 con un cedente italiano nell'XML (`IdPaese` `IT`,
   errore SDI 00473), anche se creato dal pannello.

@@ -57,8 +57,9 @@ SELF_INVOICE_EI_CODE = "M5UXCR1"
 # The rest of what the panel puts in its own TD17, read on real ones.
 SELF_INVOICE_TAX_REGIME = "RF01"
 # FIC allows ordinary codes too (TD01, TD04, TD24...) on a self_supplier_invoice:
-# only these are self-invoices.
-SELF_INVOICE_CODES = ("TD16", "TD17", "TD18", "TD19", "TD20", "TD22", "TD23", "TD28")
+# only these name the supplier as the seller. Not TD21: there the seller is the
+# company itself, and the SDI discards any other (error 00472).
+SELF_INVOICE_CODES = ("TD16", "TD17", "TD18", "TD19", "TD20", "TD22", "TD23", "TD28", "TD29")
 # Codes the SDI discards (error 00473) when the supplier's country is IT.
 FOREIGN_SUPPLIER_CODES = ("TD17", "TD18", "TD19", "TD28")
 # Seconds per attempt: the SDK has no limit of its own, and its HTTP client
@@ -388,14 +389,15 @@ def _all_pages(api_call, *, max_pages=MAX_PAGES, **kwargs):
     call is not a year of documents. Follow `last_page` instead of reporting a
     partial total, but stop at `max_pages`: a caller that reads four lists would
     otherwise make dozens of sequential requests against a rate-limited API.
-    `last_page` is read once — a document created while paging shifts the pages,
-    which an annual dashboard tolerates. Returns (docs, truncated)."""
-    response = api_call(per_page=100, page=1, **kwargs)
-    docs = list(response.data or [])
-    pages = _page_count(response)
-    for page in range(2, min(pages, max_pages) + 1):
-        page_response = api_call(per_page=100, page=page, **kwargs)
-        docs.extend(page_response.data or [])
+    `last_page` is read again on every page: a document created while paging can
+    push the last one onto a new page. The shift can also list one twice, which
+    an annual dashboard tolerates. Returns (docs, truncated)."""
+    docs, page, pages = [], 0, 1
+    while page < min(pages, max_pages):
+        page += 1
+        response = api_call(per_page=100, page=page, **kwargs)
+        docs.extend(response.data or [])
+        pages = max(pages, _page_count(response))
     return docs, pages > max_pages
 
 
@@ -497,9 +499,11 @@ def _ei_data_of(doc, default_payment_method=None):
 
 def _failure_reason(e):
     """One line on why a call failed, with FIC's own message when there is one:
-    a missing permission is not solved by trying again."""
+    a missing permission is not solved by trying again. As in call_tool, the text
+    of any other exception can carry local paths and goes to stderr only."""
     if not isinstance(e, ApiException):
-        return f"{type(e).__name__}: {e}"
+        print("".join(traceback.format_exception(e)), file=sys.stderr)
+        return f"{type(e).__name__}, il dettaglio è nel log del server"
     return " ".join(str(x) for x in (type(e).__name__, e.status, e.reason, e.body or e.data) if x)
 
 
@@ -537,8 +541,8 @@ def _xml_errors_of(refusal):
 
 def _read_e_invoice_xml(document_id):
     """What the e-invoice XML declares: document code, supplier's country, linked
-    invoices as (number, date) and signed taxable amount. Raises when the XML
-    cannot be downloaded or parsed."""
+    invoices as (number, date), signed taxable amount and VAT. Raises when the
+    XML cannot be downloaded or parsed."""
     root = ET.fromstring(einvoice_api.get_e_invoice_xml(
         company_id=COMPANY_ID, document_id=document_id, _request_timeout=EI_CHECK_TIMEOUT))
     # {*}: the root is namespaced, its children are not
@@ -554,6 +558,8 @@ def _read_e_invoice_xml(document_id):
         "references": [r for r in references if r[0]],
         "taxable": round(sum(float(n.text) for n in root.iterfind(
             ".//{*}DatiRiepilogo/{*}ImponibileImporto")), 2),
+        "tax": round(sum(float(n.text) for n in root.iterfind(
+            ".//{*}DatiRiepilogo/{*}Imposta")), 2),
     }
 
 
@@ -603,7 +609,7 @@ def _self_invoice_xml_error(doc, xml):
     code = xml["td_code"]
     stored = _stored_td_code(doc)
     if code not in SELF_INVOICE_CODES:
-        return f"l'XML ha codice {code or 'assente'}: non è un'autofattura"
+        return f"l'XML ha codice {code or 'assente'}, che non è di un'autofattura da fornitore"
     if stored and code != stored:
         return f"l'XML ha codice {code}, il documento {stored}"
     if code in FOREIGN_SUPPLIER_CODES and xml["supplier_country"] == "IT":
@@ -625,8 +631,9 @@ def _resolve_supplier(supplier_id, entity):
     """The registry entry of an expense's supplier: the SDI wants an address
     and a country, which the expense does not carry. Matched by `supplier_id`
     when given, else by the expense's supplier id, VAT number, then identical
-    name. Returns (supplier, error, candidates). Never cached: whoever
-    completes the registry retries right away."""
+    name, unless the two VAT numbers differ: that is another company. Returns
+    (supplier, error, candidates). Never cached: whoever completes the registry
+    retries right away."""
     if supplier_id is not None:
         try:
             supplier = suppliers_api.get_supplier(
@@ -641,8 +648,11 @@ def _resolve_supplier(supplier_id, entity):
     if truncated:
         return None, "Anagrafica fornitori troppo lunga per la ricerca: indica supplier_id.", []
     suppliers = [s.to_dict() for s in docs]
+    vat_number = entity.get("vat_number")
     for key in ("id", "vat_number", "name"):
         found = [s for s in suppliers if _same_text(s.get(key), entity.get(key))]
+        if key == "name" and vat_number:
+            found = [s for s in found if not s.get("vat_number")]
         if len(found) == 1:
             return _complete_supplier(found[0])
         if found:
@@ -654,8 +664,9 @@ def _resolve_supplier(supplier_id, entity):
         if name and (other := str(s.get("name") or "").strip().casefold())
         and (name in other or other in name)
     ]
-    return None, (f"Fornitore '{entity.get('name') or ''}' non trovato nell'anagrafica fornitori: "
-                  "indica supplier_id, oppure crealo dal pannello."), _names_of(similar[:10])
+    return None, (f"Fornitore '{entity.get('name') or ''}'"
+                  f"{f' con partita IVA {vat_number}' if vat_number else ''} non trovato "
+                  "nell'anagrafica fornitori: indica supplier_id, oppure crealo dal pannello."), _names_of(similar[:10])
 
 
 def _names_of(suppliers):
@@ -915,6 +926,9 @@ def create_self_invoice(arguments):
             wrong.append(f"manca il riferimento alla fattura {number} del {original_date_str}")
         if abs(xml["taxable"] - net) >= 0.005:
             wrong.append(f"l'imponibile è {xml['taxable']} invece di {net}")
+        if abs(xml["tax"] - vat) >= 0.015:  # a cent apart is rounding
+            wrong.append(f"l'IVA è {xml['tax']} invece di {vat}")
+        vat = xml["tax"]
 
     total, _ = _stored_totals(d, net + vat, date_str)
     result = {

@@ -162,6 +162,17 @@ def test_supplier_by_expense_id_vat_then_name(server_module, entity):
     assert supplier["id"] == 7 and error is None
 
 
+def test_the_same_name_with_another_vat_number_is_another_supplier(server_module):
+    entity = {"vat_number": "IE2222222X", "name": "Example Cloud Ltd"}
+    (supplier, error, candidates), _ = _resolve(server_module, None, entity)
+    assert supplier is None and "IE2222222X" in error and "supplier_id" in error
+    assert [c["id"] for c in candidates] == [7]
+    # in anagrafica senza partita IVA: niente la contraddice
+    (supplier, error, _), _ = _resolve(
+        server_module, None, entity, (SUPPLIER, {**SUPPLIER, "id": 9, "vat_number": ""}))
+    assert supplier["id"] == 9 and error is None
+
+
 def test_unknown_supplier_id_is_refused(server_module):
     (supplier, error, _), listed = _resolve(server_module, 99, {"name": "Example Cloud Ltd"})
     assert supplier is None and "99" in error
@@ -221,6 +232,15 @@ def test_self_invoices_since_reads_from_january(server_module):
     assert listed.call_args.kwargs["type"] == "self_supplier_invoice"
     assert listed.call_args.kwargs["q"] == "date >= '2025-01-01'"
     assert listed.call_args.kwargs["fieldset"] == "detailed"
+
+
+def test_self_invoices_since_follows_a_list_that_grows(server_module):
+    """Un documento creato durante la lettura sposta l'ultimo su una pagina nuova."""
+    pages = [MagicMock(data=[_sdk_obj(_self_doc(id=page))], last_page=last)
+             for page, last in ((1, 2), (2, 3), (3, 3))]
+    with patch.object(server_module.issued_api, "list_issued_documents", side_effect=pages):
+        documents, truncated = server_module._self_invoices_since(2025)
+    assert [d["id"] for d in documents] == [1, 2, 3] and truncated is False
 
 
 def _create(server, args=None, expense=None, supplier=None, existing=None, pages=1,
@@ -313,7 +333,9 @@ def test_a_reduction_is_a_negative_td17(server_module, expense):
 ])
 def test_the_vat_rate_reaches_the_line(server_module, args, vat_id, total, sign):
     payload, create = _create(server_module, args, {"amount_net": sign * 100.0},
-                              xml=_xml(taxable=f"{sign * 100:.2f}"))
+                              xml=_xml(taxable=f"{sign * 100:.2f}",
+                                       tax=f"{sign * (total - 100):.2f}"))
+    assert "warning" not in payload
     body = _sent_body(create)
     assert body["items_list"][0]["vat"] == {"id": vat_id}
     assert body["payments_list"][0]["amount"] == payload["total"] == sign * total
@@ -435,6 +457,7 @@ def test_an_unusable_listing_is_refused(server_module, kwargs, word):
     ({"xml": _xml(td="TD01")}, True),
     ({"xml": _xml(refs=())}, True),
     ({"xml": _xml(taxable="99.00")}, True),
+    ({"xml": _xml(tax="10.00")}, True),
     ({"xml": _xml(country="IT")}, True),
     ({"xml": _xml(refs=(("INV-1", "2026-03-06"),))}, True),   # numero giusto, data sbagliata
     ({"xml": ApiException(status=0, reason="Unsupported content type: application/xml")}, True),
@@ -443,6 +466,14 @@ def test_a_wrong_draft_is_reported_not_hidden(server_module, kwargs, valid):
     payload, _ = _create(server_module, **kwargs)
     assert payload["success"] is True and payload["id"] == 42
     assert payload["xml_valid"] is valid and payload["warning"]
+
+
+@pytest.mark.parametrize("tax,flagged", [("10.00", True), ("22.01", False)])
+def test_the_vat_is_the_one_in_the_xml(server_module, tax, flagged):
+    """Un centesimo è arrotondamento; di più, FIC ha applicato un'altra aliquota."""
+    payload, _ = _create(server_module, xml=_xml(tax=tax))
+    assert payload["amount_vat"] == float(tax)
+    assert ("IVA" in payload.get("warning", "")) is flagged
 
 
 def test_a_credit_with_a_positive_xml_is_flagged(server_module):
@@ -482,6 +513,13 @@ def test_an_unusable_supplier_is_refused_with_the_candidates(server_module):
     assert payload["success"] is False
     assert payload["candidati"] == [{"id": 7, "name": "Example Cloud Ltd"}]
     create.assert_not_called()
+
+
+@pytest.mark.parametrize("step", ["verify", "xml"])
+def test_an_internal_error_does_not_reach_the_caller(server_module, capsys, step):
+    payload, _ = _create(server_module, **{step: OSError("/home/someone/ca.pem")})
+    assert "OSError" in payload["warning"] and "ca.pem" not in json.dumps(payload)
+    assert "ca.pem" in capsys.readouterr().err
 
 
 def test_a_failed_check_does_not_suggest_a_new_draft(server_module):

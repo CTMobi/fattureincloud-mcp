@@ -90,6 +90,8 @@ def test_send_to_sdi_does_not_send_what_it_could_not_verify(server_module, verif
     ({"ei_raw": None}, _xml(td="TD04")),
     ({"ei_raw": _raw("TD04")}, _xml(td="TD04")),
     ({"ei_raw": _raw("TD24")}, _xml(td="TD24")),
+    # splafonamento: il cedente siamo noi, con un fornitore è lo scarto SDI 00472
+    ({"ei_raw": None}, _xml(td="TD21", refs=(), country="IT")),
     ({}, _xml(td="TD18")),                                    # diverso dal codice salvato
     ({}, _xml(refs=())),                                      # senza riferimento
     ({"ei_raw": _raw(refs=())}, _xml(refs=())),
@@ -114,6 +116,7 @@ def test_send_to_sdi_refuses_a_self_invoice_with_the_wrong_xml(server_module, do
     ({"ei_raw": None, "ei_data": None}, _xml(td="TD18", refs=())),
     # reverse charge interno: qui il cedente è italiano
     ({"ei_raw": None, "ei_data": None}, _xml(td="TD16", refs=(), country="IT")),
+    ({"ei_raw": None, "ei_data": None}, _xml(td="TD29", refs=(), country="IT")),
 ])
 def test_send_to_sdi_sends_a_coherent_self_invoice(server_module, doc, xml):
     payload, send = _send(server_module, _self_doc(**doc), xml=xml)

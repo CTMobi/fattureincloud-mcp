@@ -1,6 +1,6 @@
 # Autofatture TD17: dalla spesa alla copia registrata
 
-Issue: https://github.com/CTMobi/fattureincloud-mcp/issues/20
+Issue: <https://github.com/CTMobi/fattureincloud-mcp/issues/20>
 
 Stato: in attesa di approvazione.
 
@@ -81,6 +81,7 @@ riferimento alla fattura originale.
 | `ei_data`, `ei_raw`, XML | dove va il riferimento alla fattura originale | `ei_data.invoice_number` / `invoice_date` |
 | `entity.ei_code` | il codice destinatario | `0000000` |
 | `ei_data.payment_method` | il metodo di pagamento | `MP05` |
+| `RegimeFiscale` nell'XML | il regime del cedente, che qui è il fornitore estero | `RF01`, come nell'esempio FIC; `RF18` (altro) è l'alternativa |
 | `entity.id` | in quale anagrafica sta il fornitore | anagrafica fornitori |
 | `entity` di una spesa creata dal server | se porta l'id del fornitore | no |
 
@@ -132,18 +133,31 @@ identico. Zero o più risultati: rifiuto con i candidati (id e nome). Se mancano
 indirizzo o città, rifiuto con l'elenco dei campi da completare nel pannello. Si legge
 sempre dal vivo, senza cache: l'utente corregge l'anagrafica e riprova subito.
 
-**Duplicati.** Si leggono tutte le autofatture emesse (`self_supplier_invoice`), di
-ogni anno, con `_all_pages`. Stesso numero originale e stesso fornitore: rifiuto con id,
-numero, data e stato di quella trovata. Il fornitore è lo stesso se coincide uno tra id,
-partita IVA e nome; numero e nome si confrontano senza spazi ai bordi e maiuscole. Nel
-dubbio si rifiuta: un falso allarme si risolve nel pannello, un doppio invio no. Se
-l'elenco supera il tetto di pagine, rifiuto: un controllo parziale non basta per un
-documento irreversibile. La stessa lettura dà la serie di default.
+**Duplicati.** Si leggono con `_all_pages` le autofatture emesse
+(`self_supplier_invoice`) dal 1° gennaio dell'anno precedente a quello della fattura
+originale: un TD17
+non precede la fattura che integra, quindi la lettura è completa e non cresce negli anni.
+Il filtro è quello per data che il server usa già.
+
+- È un duplicato se coincidono numero originale, anno della fattura originale e
+  fornitore. L'anno serve perché molti fornitori ricominciano la numerazione a gennaio.
+- Il fornitore è lo stesso se coincide uno tra id, partita IVA e nome. Numero e nome si
+  confrontano senza spazi ai bordi e maiuscole.
+- Se l'autofattura trovata non riporta la data originale, conta come duplicato. Nel dubbio
+  si rifiuta: un falso allarme si risolve nel pannello, un doppio invio no.
+- Il rifiuto riporta id, numero, data ed `ei_status` di quella trovata. Se è `discarded`,
+  dice di correggerla nel pannello e reinviarla con `send_to_sdi`.
+- Se l'elenco supera comunque il tetto di pagine, rifiuto: un controllo parziale non basta
+  per un documento irreversibile. Il messaggio dice di creare il TD17 dal pannello.
+- Due chiamate in parallelo superano entrambe il controllo: la descrizione del tool dice
+  di non farne sulla stessa spesa.
+
+La stessa lettura dà la serie di default.
 
 **Corpo.** `type: self_supplier_invoice`, `e_invoice: true`, il fornitore come `entity`,
-una riga con quantità 1 e il netto della spesa, `ei_raw` con `TipoDocumento: "TD17"` e
-`RegimeFiscale: "RF01"` nella struttura dell'esempio ufficiale, il riferimento alla
-fattura originale. Una rata unica con stato `reversed`, come sulle autofatture del
+una riga con quantità 1 e il netto della spesa, `ei_raw` con `TipoDocumento: "TD17"` e il
+`RegimeFiscale` letto al passo 0, nella struttura dell'esempio ufficiale, il riferimento
+alla fattura originale. Una rata unica con stato `reversed`, come sulle autofatture del
 pannello, scadenza pari a `date`, e `options.fix_payments`. `number` non si invia: lo
 assegna FIC.
 
@@ -170,7 +184,9 @@ In quel caso l'esito della verifica è `null` e `warning` lo spiega.
 - Prima di inviare chiama `verify_e_invoice_xml`. XML non valido: rifiuto con gli
   errori. Verifica non riuscita per altri motivi: rifiuto con invito a riprovare. In
   entrambi i casi non parte nulla.
-- Vale per tutti i documenti, non solo per i TD17.
+- Vale per tutti i documenti, non solo per i TD17. È un cambio di comportamento: se la
+  verifica non risponde, nessuna fattura parte. Va nel CHANGELOG come `CHANGE:` e nella
+  descrizione del tool, che distingue un XML da correggere da una verifica da riprovare.
 - Per `self_supplier_invoice` legge anche il codice dall'XML, con lo stesso controllo
   usato dopo la creazione. Rifiuta un TD01, che FIC ammette su questo tipo ma qui è un
   TD17 a cui manca `ei_raw`, e un TD17 senza riferimento alla fattura originale. Gli
@@ -233,8 +249,10 @@ nome file, eventuale errore di importazione. Comprende le fatture passive normal
 
 ## Limiti dichiarati
 
-- Uno scarto dovuto ai dati si corregge nel pannello: qui si legge il motivo e si
-  reinvia.
+- Un TD17 `discarded` con dati sbagliati si gestisce solo dal pannello: `update_document`
+  lo rifiuta, `delete_invoice` accetta solo documenti mai inviati (`server.py:1890`) e il
+  controllo sui duplicati impedisce di ricrearlo. Qui si legge il motivo e, dopo la
+  correzione, si reinvia.
 - I fornitori nuovi vanno completati una volta nell'anagrafica del pannello.
 - Il numero fattura mancante si passa a `create_self_invoice`; sulla spesa resta vuoto,
   perché nessun tool modifica un documento ricevuto.
@@ -245,6 +263,10 @@ nome file, eventuale errore di importazione. Comprende le fatture passive normal
   verifica fallita dopo la creazione; l'invio bloccato con XML non valido, TD01 o senza
   riferimento; il reinvio di un `discarded`; il motivo dello scarto; la registrazione da
   `pending_id`.
+- Regressione su `send_to_sdi`: una fattura normale valida parte ancora; con la verifica in
+  5xx o in timeout non parte nulla.
+- Duplicati: stesso numero nello stesso anno rifiutato, in un anno diverso ammesso; elenco
+  troncato rifiutato.
 - Prova dal vivo prima di usarlo sulle altre: una bozza sola, su una spesa di importo
   piccolo, confrontata campo per campo con un'autofattura del pannello. Poi un invio, e
   si attende l'esito SDI. Ogni scrittura la conferma l'utente.

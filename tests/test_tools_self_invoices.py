@@ -639,6 +639,48 @@ def test_an_ambiguous_zero_rate_is_refused(server_module, net):
     create.assert_not_called()
 
 
+def _used(vat_id, **over):
+    """Un'autofattura di un'altra fattura, con una riga a questa aliquota."""
+    return _self_doc(ei_raw=_raw(refs=(("OLD-1", "2026-02-05"),)), items_list=[
+        {"name": "Servizio", "qty": 1, "net_price": 100.0, "vat": {"id": vat_id}}], **over)
+
+
+# nessun 22% predefinito: 50 e 51 sono attivi, 52 è disattivato, 6 è uno 0%
+AMBIGUOUS_22 = [(50, 22.0, False), (51, 22.0, False), (52, 22.0, True), (6, 0.0, False)]
+
+
+@pytest.mark.parametrize("args,existing,vat_id", [
+    ({}, [_used(51)], 51),
+    ({}, [_used(50, id=1, date="2026-04-01"), _used(51, id=2)], 50),   # la più recente per data
+    ({}, [_used(6, id=1, date="2026-04-01"), _used(51, id=2)], 51),    # lo 0% non è il default
+    ({}, [_used(52, id=1, date="2026-04-01"), _used(51, id=2)], 51),   # disattivata
+    ({"vat_id": 50}, [_used(51)], 50),
+    ({}, [_used(6)], None),
+    ({"vat_rate": 22}, [_used(51)], None),                             # chiesta così: resta ambigua
+])
+def test_an_ambiguous_default_rate_follows_the_latest_self_invoice(
+        server_module, args, existing, vat_id):
+    rates = MagicMock(data=[_sdk_obj({"id": i, "value": value, "description": f"Aliquota {i}",
+                                      "is_disabled": disabled, "default": False})
+                            for i, value, disabled in AMBIGUOUS_22])
+    with patch.object(server_module.info_api, "list_vat_types", return_value=rates):
+        payload, create = _create(server_module, args, existing=existing)
+    if vat_id is None:
+        assert payload["success"] is False and "vat_id" in payload["error"]
+        create.assert_not_called()
+    else:
+        assert _sent_body(create)["items_list"][0]["vat"] == {"id": vat_id}
+        assert (payload["vat_id"], payload["amount_vat"]) == (vat_id, 22.0)
+
+
+def test_the_default_rate_of_the_account_wins_over_the_latest(server_module):
+    rates = MagicMock(data=[_sdk_obj({"id": i, "value": 22.0, "description": f"Aliquota {i}",
+                                      "is_disabled": False, "default": i == 50}) for i in (50, 51)])
+    with patch.object(server_module.info_api, "list_vat_types", return_value=rates):
+        payload, _ = _create(server_module, existing=[_used(51)])
+    assert payload["vat_id"] == 50
+
+
 def test_a_duplicate_is_refused_with_its_details(server_module):
     payload, create = _create(server_module, existing=[_self_doc(id=9, ei_status="discarded")])
     assert payload["success"] is False

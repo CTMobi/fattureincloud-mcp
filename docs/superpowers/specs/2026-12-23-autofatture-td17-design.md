@@ -109,7 +109,7 @@ Annotazione `_ann()`, come `create_invoice`.
 | `original_invoice_number` | no | default: il numero sulla spesa. Se passato, vince |
 | `original_invoice_date` | solo con `original_invoice_number` | altrimenti è la data della spesa |
 | `amount_net` | no | imponibile in euro, positivo. Default: il netto della spesa (sotto) |
-| `vat_rate` / `vat_id` | no | default 22, risolti come nelle altre righe |
+| `vat_rate` / `vat_id` | no | default 22, risolti come nelle altre righe. Se l'anagrafica ha più aliquote al 22% e nessuna predefinita, vale quella dell'autofattura più recente al 22%; la risposta riporta `vat_id` |
 | `description` | no | default: "integrazione/autofattura per acquisto servizi dall'estero" |
 | `numeration` | no | default: la serie dell'autofattura più recente. Stringa vuota: la serie predefinita di FIC |
 | `supplier_id` | no | serve solo quando il fornitore non si risolve da solo |

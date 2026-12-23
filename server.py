@@ -720,6 +720,21 @@ def _latest_numeration(documents):
     return latest.get("numeration")
 
 
+def _latest_22_vat_id(documents):
+    """The 22% VAT type of the most recent self-invoice that has an active one, or
+    None. Several 22% types can be active with none marked as default, and they
+    are not equivalent (one defers the VAT): the user's last choice decides."""
+    active = {t["id"] for t in fetch_vat_types(company_id=COMPANY_ID)
+              if t.get("value") == 22 and not t.get("is_disabled")}
+    for doc in sorted(documents, key=lambda d: (str(d.get("date") or ""), d.get("id") or 0),
+                      reverse=True):
+        for item in doc.get("items_list") or []:
+            vat_id = (item.get("vat") or {}).get("id")
+            if vat_id in active:
+                return vat_id
+    return None
+
+
 def _gross_of(doc):
     """Gross amount of a received document. `amount_gross` is read-only, so the
     SDK model drops it from to_dict() and it has to be recomposed."""
@@ -833,12 +848,15 @@ def create_self_invoice(arguments):
         return _error("Nessuna autofattura precedente da cui prendere la serie: indica numeration "
                       "(stringa vuota per la serie predefinita).")
 
+    vat_rate, vat_id = arguments.get("vat_rate"), arguments.get("vat_id")
+    if vat_rate is None and vat_id is None and resolve_vat_type(22)[1]:
+        vat_id = _latest_22_vat_id(existing)
     items, items_error = build_items_list([{
         "name": arguments.get("description") or SELF_INVOICE_DESCRIPTION,
         "qty": 1,
         "net_price": net,
-        "vat_rate": arguments.get("vat_rate"),
-        "vat_id": arguments.get("vat_id"),
+        "vat_rate": vat_rate,
+        "vat_id": vat_id,
     }])
     if items_error:
         return _error(items_error)
@@ -900,6 +918,7 @@ def create_self_invoice(arguments):
         "supplier": supplier.get("name"),
         "amount_net": net,
         "amount_vat": vat,
+        "vat_id": items[0]["vat"]["id"],
         "total": total,
         "ei_status": _enum_value(d.get("ei_status")),
         "original_invoice": {"number": number, "date": original_date_str},
@@ -1397,7 +1416,7 @@ async def list_tools():
                     "original_invoice_number": {"type": "string", "minLength": 1, "description": "Numero della fattura del fornitore, massimo 20 caratteri (default: quello registrato sulla spesa). Se passato serve anche original_invoice_date"},
                     "original_invoice_date": {"type": "string", "description": "Data della fattura del fornitore YYYY-MM-DD (default: data della spesa)"},
                     "amount_net": {"type": "number", "exclusiveMinimum": 0, "description": "Imponibile in euro, sempre positivo (default: il netto della spesa). Serve quando l'addebito è diverso dalla fattura"},
-                    "vat_rate": {"type": "number", "description": "Aliquota IVA (default: 22)"},
+                    "vat_rate": {"type": "number", "description": "Aliquota IVA (default: 22; se l'anagrafica ha più aliquote al 22% e nessuna predefinita, quella dell'autofattura più recente al 22%)"},
                     "vat_id": {"type": ["integer", "string"], "description": "ID aliquota IVA (opzionale, vince su vat_rate)"},
                     "description": {"type": "string", "description": "Descrizione della riga (default: integrazione/autofattura per acquisto servizi dall'estero)"},
                     "numeration": {"type": "string", "description": "Serie di numerazione (default: quella dell'autofattura più recente; stringa vuota per la serie predefinita)"},

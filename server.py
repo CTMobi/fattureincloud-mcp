@@ -492,6 +492,14 @@ def _ei_data_of(doc, default_payment_method=None):
     return ei_data
 
 
+def _failure_reason(e):
+    """One line on why a call failed, with FIC's own message when there is one:
+    a missing permission is not solved by trying again."""
+    if not isinstance(e, ApiException):
+        return f"{type(e).__name__}: {e}"
+    return " ".join(str(x) for x in (type(e).__name__, e.status, e.reason, e.body or e.data) if x)
+
+
 def _verify_e_invoice(document_id):
     """FIC's own check of the e-invoice XML. Returns (valid, errors): True;
     False with what to correct; None, with the reason, when there is no
@@ -504,9 +512,9 @@ def _verify_e_invoice(document_id):
     except ApiException as e:
         if e.status == 422:
             return False, _xml_errors_of(e)
-        return None, [" ".join(str(x) for x in (type(e).__name__, e.status, e.reason) if x)]
+        return None, [_failure_reason(e)]
     except Exception as e:
-        return None, [f"{type(e).__name__}: {e}"]
+        return None, [_failure_reason(e)]
     if success is True:
         return True, []
     if success is False:
@@ -806,9 +814,13 @@ def create_self_invoice(arguments):
             autofattura_esistente={
                 "id": duplicate.get("id"), "number": duplicate.get("number"),
                 "date": str(duplicate.get("date") or "")[:10], "ei_status": ei_status})
-    numeration = arguments.get("numeration") or _latest_numeration(existing)
-    if not numeration:
-        return _error("Nessuna autofattura precedente da cui prendere la serie: indica numeration.")
+    # an empty string is a choice, FIC's default series: only a null means "the latest"
+    numeration = arguments.get("numeration")
+    if numeration is None:
+        numeration = _latest_numeration(existing)
+    if numeration is None:
+        return _error("Nessuna autofattura precedente da cui prendere la serie: indica numeration "
+                      "(stringa vuota per la serie predefinita).")
 
     items, items_error = build_items_list([{
         "name": arguments.get("description") or SELF_INVOICE_DESCRIPTION,
@@ -853,7 +865,7 @@ def create_self_invoice(arguments):
     try:
         xml = _read_e_invoice_xml(d.get("id"))
     except Exception as e:
-        unchecked.append(f"XML non letto ({type(e).__name__})")
+        unchecked.append(f"XML non letto ({_failure_reason(e)})")
     else:
         td_code = xml["td_code"]
         if td_code != "TD17":
@@ -1377,7 +1389,7 @@ async def list_tools():
                     "vat_rate": {"type": "number", "description": "Aliquota IVA (default: 22)"},
                     "vat_id": {"type": ["integer", "string"], "description": "ID aliquota IVA (opzionale, vince su vat_rate)"},
                     "description": {"type": "string", "description": "Descrizione della riga (default: integrazione/autofattura per acquisto servizi dall'estero)"},
-                    "numeration": {"type": "string", "description": "Serie di numerazione (default: quella dell'autofattura più recente)"},
+                    "numeration": {"type": "string", "description": "Serie di numerazione (default: quella dell'autofattura più recente; stringa vuota per la serie predefinita)"},
                     "supplier_id": {"type": "integer", "description": "ID nell'anagrafica fornitori: serve solo quando il fornitore non si trova da solo"}
                 },
                 "required": ["received_document_id", "date"]
@@ -1458,7 +1470,7 @@ async def list_tools():
         ),
         Tool(
             name="send_to_sdi",
-            description="Invia fattura, NDC o autofattura allo SDI. ATTENZIONE: Azione irreversibile! Chiedere SEMPRE conferma esplicita all'utente. Prima di inviare verifica l'XML: se non è valido non invia e riporta gli errori da correggere (xml_errors); se la verifica non risponde non invia, e va riprovato. Su un'autofattura controlla anche codice TD, paese del fornitore e riferimento alla fattura originale. Accetta i documenti mai inviati e quelli da reinviare (ei_status rejected, discarded, error): prima di reinviare correggi la causa, che get_invoice_status riporta.",
+            description="Invia fattura, NDC o autofattura allo SDI. ATTENZIONE: Azione irreversibile! Chiedere SEMPRE conferma esplicita all'utente. Prima di inviare verifica l'XML: se non è valido non invia e riporta gli errori da correggere (xml_errors); se la verifica non risponde non invia, e va riprovato. Su un'autofattura controlla anche codice TD, paese del fornitore e riferimento alla fattura originale. Accetta i documenti mai inviati e quelli da reinviare (ei_status rejected, discarded, error): prima di reinviare correggi dal pannello la causa, che get_invoice_status riporta (update_document rifiuta un documento già inviato).",
             inputSchema={
                 "type": "object",
                 "properties": {
@@ -2361,14 +2373,15 @@ async def call_tool(name: str, arguments: dict) -> list[TextContent]:
                 return _error("Verifica dell'XML non riuscita: non è stato inviato nulla, riprova. "
                               f"Motivo: {'; '.join(xml_errors)}")
             if not valid:
-                return _error("XML non valido: non è stato inviato nulla. Correggi il documento e riprova.",
+                return _error("XML non valido: non è stato inviato nulla. Correggi il documento "
+                              "(dal pannello, se era già stato inviato) e riprova.",
                               xml_errors=xml_errors)
             if _enum_value(check_data.get("type")) == "self_supplier_invoice":
                 try:
                     xml = _read_e_invoice_xml(doc_id)
                 except Exception as e:
                     return _error("Lettura dell'XML non riuscita: non è stato inviato nulla, riprova. "
-                                  f"Motivo: {type(e).__name__}")
+                                  f"Motivo: {_failure_reason(e)}")
                 xml_error = _self_invoice_xml_error(check_data, xml)
                 if xml_error:
                     return _error(f"Autofattura non inviata: {xml_error}. Una bozza si elimina con "
@@ -2399,9 +2412,9 @@ async def call_tool(name: str, arguments: dict) -> list[TextContent]:
                 "attempt": "Invio in corso: può richiedere fino a 2 ore",
                 "processing": "In consegna al destinatario da parte dello SDI",
                 "error": "Errore durante l'invio: da reinviare",
-                "discarded": "Scartata dallo SDI: da correggere e reinviare",
+                "discarded": "Scartata dallo SDI: da correggere dal pannello e reinviare",
                 "delivered": "Consegnata al destinatario", "accepted": "Accettata",
-                "rejected": "Rifiutata dal cliente: da correggere",
+                "rejected": "Rifiutata dal cliente: da correggere dal pannello",
                 "not_delivered": "Non consegnata (messa a disposizione)",
                 "no_response": "Nessuna risposta del cliente entro i termini",
                 "manual_accepted": "Accettata (registrata a mano)",

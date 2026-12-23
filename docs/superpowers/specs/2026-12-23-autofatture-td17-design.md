@@ -111,7 +111,7 @@ Annotazione `_ann()`, come `create_invoice`.
 | `amount_net` | no | imponibile in euro, positivo. Default: il netto della spesa (sotto) |
 | `vat_rate` / `vat_id` | no | default 22, risolti come nelle altre righe |
 | `description` | no | default: "integrazione/autofattura per acquisto servizi dall'estero" |
-| `numeration` | no | default: la serie dell'autofattura più recente |
+| `numeration` | no | default: la serie dell'autofattura più recente. Stringa vuota: la serie predefinita di FIC |
 | `supplier_id` | no | serve solo quando il fornitore non si risolve da solo |
 
 **Rifiuti, tutti prima di qualsiasi scrittura:**

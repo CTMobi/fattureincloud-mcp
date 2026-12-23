@@ -380,6 +380,9 @@ def test_incomplete_self_invoices_are_skipped(server_module):
     assert _duplicate(server_module, [bare]) is None
     assert server_module._latest_numeration([_self_doc(), bare]) == "Autofattura"
     assert server_module._latest_numeration([bare]) is None
+    # la più recente è quella con la data più alta, non con l'id più alto
+    older = _self_doc(id=99, date="2025-06-01", numeration="Vecchia")
+    assert server_module._latest_numeration([older, _self_doc()]) == "Autofattura"
 
 
 def _resolve(server, supplier_id=None, entity=None, suppliers=(SUPPLIER,), pages=1):
@@ -648,6 +651,7 @@ INVALID = UnprocessableEntityException(status=422, data=VerifyEInvoiceXmlErrorRe
     ({"xml": _xml(refs=())}, True),
     ({"xml": _xml(taxable="99.00")}, True),
     ({"xml": _xml(country="IT")}, True),
+    ({"xml": _xml(refs=(("INV-1", "2026-03-06"),))}, True),   # numero giusto, data sbagliata
     ({"xml": ApiException(status=0, reason="Unsupported content type: application/xml")}, True),
 ])
 def test_a_wrong_draft_is_reported_not_hidden(server_module, kwargs, valid):
@@ -720,3 +724,35 @@ def test_the_checks_do_not_wait_forever(server_module):
         server_module._read_e_invoice_xml(42)
     assert 0 < verify.call_args.kwargs["_request_timeout"] <= 15
     assert 0 < read.call_args.kwargs["_request_timeout"] <= 15
+
+
+def test_an_empty_numeration_is_the_default_series(server_module):
+    payload, create = _create(server_module, {"numeration": ""})
+    assert payload["success"] is True and _sent_body(create)["numeration"] == ""
+
+
+def test_a_missing_numeration_says_how_to_ask_for_the_default_series(server_module):
+    payload, _ = _create(server_module, existing=[_self_doc(numeration="", ei_raw=None)])
+    assert "vuota" in payload["error"]
+
+
+FORBIDDEN = ApiException(status=403, reason="Forbidden",
+                         body='{"error": {"message": "permesso mancante"}}')
+
+
+def test_a_refused_check_carries_the_message_of_fic(server_module):
+    payload, _ = _send(server_module, _self_doc(**INVOICE), verify=FORBIDDEN)
+    assert "403" in payload["error"] and "permesso mancante" in payload["error"]
+    payload, _ = _send(server_module, _self_doc(), xml=FORBIDDEN)
+    assert "403" in payload["error"] and "permesso mancante" in payload["error"]
+    payload, _ = _create(server_module, xml=FORBIDDEN)
+    assert "403" in payload["warning"] and "permesso mancante" in payload["warning"]
+
+
+@pytest.mark.parametrize("status", ["discarded", "rejected"])
+def test_a_sent_document_is_corrected_in_the_panel(server_module, status):
+    """update_document la rifiuta: chi legge deve sapere dove correggerla."""
+    payload, _ = _status(server_module, status)
+    assert "pannello" in payload["ei_status_description"]
+    payload, _ = _send(server_module, _self_doc(**{**INVOICE, "ei_status": status}), verify=INVALID)
+    assert "pannello" in payload["error"]

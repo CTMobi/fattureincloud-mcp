@@ -94,8 +94,9 @@ stderr, come per gli altri errori locali.
 
 ## Flusso
 
-**Creazione:** validazione degli argomenti di oggi, controlli sul file, caricamento, creazione con
-`attachment_token`, rilettura.
+**Creazione:** controlli sul file, validazione degli argomenti di oggi, caricamento, creazione con
+`attachment_token`, rilettura. I controlli sul file vengono per primi perché la validazione può già
+chiamare FIC, quando la cache dei centri di costo o dei conti è vuota.
 
 **Correzione:** controlli sul file, lettura del documento, rifiuti della issue 22, controllo
 dell'allegato presente, caricamento, PUT della issue 22 con in più `attachment_token`, rilettura.
@@ -169,6 +170,8 @@ senza dati del documento.
 - Rifiuti senza alcuna chiamata a FIC: file mancante, cartella al posto del file, file vuoto, troppo
   grande, estensione non accettata, finto PDF, `..`, percorso assoluto esterno, cartella vicina con lo
   stesso inizio (`Fatture-old`), collegamento verso l'esterno, collegamento `.pdf` a un `.txt` interno.
+- File non valido insieme a `cost_center` e `payment_account`, con la cache vuota: rifiuto senza leggere le
+  anagrafiche.
 - Cartella configurata che è un collegamento simbolico, e percorso che comincia con `~`: file accettato.
 - Fuori dalla cartella: stesso messaggio per un file che esiste e per uno che non esiste. Nessun messaggio
   contiene il percorso della cartella.

@@ -135,12 +135,14 @@ sempre dal vivo, senza cache: l'utente corregge l'anagrafica e riprova subito.
 
 **Duplicati.** Si leggono con `_all_pages` le autofatture emesse
 (`self_supplier_invoice`) dal 1° gennaio dell'anno precedente a quello della fattura
-originale: un TD17
-non precede la fattura che integra, quindi la lettura è completa e non cresce negli anni.
-Il filtro è quello per data che il server usa già.
+originale. Un TD17 non precede la fattura che integra, quindi la lettura è completa e non
+cresce negli anni. Il filtro è quello per data che il server usa già.
 
-- È un duplicato se coincidono numero originale, anno della fattura originale e
-  fornitore. L'anno serve perché molti fornitori ricominciano la numerazione a gennaio.
+- È un duplicato se coincidono numero originale e fornitore, e le due date originali
+  distano meno di 180 giorni. Due fatture con lo stesso numero in anni consecutivi, di un
+  fornitore che ricomincia la numerazione a gennaio, distano circa un anno. La data della
+  fattura e quella dell'addebito distano pochi giorni, anche a cavallo di fine anno: un
+  confronto per anno le tratterebbe come due fatture diverse.
 - Il fornitore è lo stesso se coincide uno tra id, partita IVA e nome. Numero e nome si
   confrontano senza spazi ai bordi e maiuscole.
 - Se l'autofattura trovata non riporta la data originale, conta come duplicato. Nel dubbio
@@ -187,10 +189,16 @@ In quel caso l'esito della verifica è `null` e `warning` lo spiega.
 - Vale per tutti i documenti, non solo per i TD17. È un cambio di comportamento: se la
   verifica non risponde, nessuna fattura parte. Va nel CHANGELOG come `CHANGE:` e nella
   descrizione del tool, che distingue un XML da correggere da una verifica da riprovare.
-- Per `self_supplier_invoice` legge anche il codice dall'XML, con lo stesso controllo
-  usato dopo la creazione. Rifiuta un TD01, che FIC ammette su questo tipo ma qui è un
-  TD17 a cui manca `ei_raw`, e un TD17 senza riferimento alla fattura originale. Gli
-  altri codici di autofattura, creati dal pannello, passano.
+- Per `self_supplier_invoice` rilegge anche codice e riferimento dall'XML e li confronta
+  con quelli salvati sul documento: `TipoDocumento` in `ei_raw`, numero e data originali
+  nel campo stabilito al passo 0. Se il documento li riporta e l'XML non coincide,
+  rifiuto: così una bozza segnalata come errata alla creazione non parte.
+- Rifiuta comunque un TD01, che FIC ammette su questo tipo ma qui è un TD17 a cui manca
+  `ei_raw`, e un TD17 senza riferimento alla fattura originale.
+- Un'autofattura del pannello con un altro codice e senza `ei_raw` passa: non c'è un valore
+  atteso da confrontare. Il controllo regge solo se FIC conserva `ei_raw` sulle bozze del
+  tool. Lo dice la prova dal vivo; se non lo conserva, `send_to_sdi` accetta solo TD17 su
+  questo tipo e gli altri codici si inviano dal pannello.
 
 ### `get_invoice_status` (modificato)
 
@@ -210,6 +218,9 @@ In quel caso l'esito della verifica è `null` e `warning` lo spiega.
 - `update_document` e `set_payment` rifiutano `self_supplier_invoice`: riscrivono il
   documento senza `ei_raw`, e non è verificato che FIC lo conservi (issue 8). Una bozza
   sbagliata si elimina con `delete_invoice` e si ricrea. Un'autofattura non si incassa.
+- `set_payment` rifiuta anche i ricevuti `self_invoice`. Oggi sui ricevuti non guarda il
+  tipo, quindi può portare una rata `reversed` a `paid` e registrare un pagamento mai
+  avvenuto. `_NOT_RECEIVABLE_TYPES` corregge i riepiloghi, non questa scrittura.
 - La descrizione di `create_received_document` dice che `self_invoice` non genera un
   TD17 e rimanda al nuovo tool.
 - Il README elenca i permessi del token: `issued_documents.self_invoices:a` per creare
@@ -235,7 +246,10 @@ nome file, eventuale errore di importazione. Comprende le fatture passive normal
 ### `create_received_document` (modificato)
 
 - Nuovo argomento `pending_id`. Il tool legge il documento in attesa e ne prende tipo,
-  fornitore, data e importi; gli argomenti passati vincono.
+  fornitore, data e importi. Per tipo, fornitore e data gli argomenti passati vincono.
+- Gli importi vengono solo dal documento dello SDI: con `pending_id` un argomento che li
+  cambia è rifiutato, perché le scadenze copiate non tornerebbero più. Se il documento in
+  attesa non riporta gli importi, rifiuto: si registra dal pannello.
 - `supplier_name` e `amount_net` restano obbligatori solo senza `pending_id`. Il vincolo
   passa dallo schema al codice, che già li valida.
 - Il tipo si legge dal JSON e non dal modello SDK, che senza valore mette `expense`: una
@@ -243,8 +257,11 @@ nome file, eventuale errore di importazione. Comprende le fatture passive normal
   chiede `type`.
 - Per `self_invoice` la rata nasce `reversed`, come sulle copie registrate dal pannello,
   e `paid_date` è rifiutato: non c'è nulla da pagare.
-- Per le altre fatture si copiano le scadenze del documento in attesa. Senza scadenze, o
-  se l'utente passa `due_date` o `paid_date`, vale la rata unica di oggi.
+- Per le altre fatture si copiano le scadenze del documento in attesa. `due_date` e
+  `paid_date` cambiano solo date e stato di una rata unica e ne conservano l'importo:
+  ricalcolarlo come netto più IVA (`server.py:2528`) perderebbe una ritenuta. Con più rate
+  sono rifiutati: si registra il documento e si salda la rata con `set_payment`. Senza
+  scadenze vale la rata unica di oggi.
 - La risposta rilegge ciò che FIC ha salvato, come oggi.
 
 ## Limiti dichiarati
@@ -265,8 +282,13 @@ nome file, eventuale errore di importazione. Comprende le fatture passive normal
   `pending_id`.
 - Regressione su `send_to_sdi`: una fattura normale valida parte ancora; con la verifica in
   5xx o in timeout non parte nulla.
-- Duplicati: stesso numero nello stesso anno rifiutato, in un anno diverso ammesso; elenco
-  troncato rifiutato.
+- Duplicati, a parità di numero e fornitore: date vicine rifiutate, anche a cavallo di fine
+  anno; date a un anno di distanza ammesse; elenco troncato rifiutato.
+- `send_to_sdi` su un'autofattura: XML con codice o riferimento diversi da quelli salvati,
+  rifiutato; autofattura del pannello con un altro codice e senza `ei_raw`, inviata.
+- `set_payment` su un ricevuto `self_invoice`: rifiutato, nessuna scrittura.
+- `pending_id`: importi passati insieme rifiutati; `paid_date` su una rata unica con
+  ritenuta ne conserva l'importo; su più rate è rifiutato.
 - Prova dal vivo prima di usarlo sulle altre: una bozza sola, su una spesa di importo
   piccolo, confrontata campo per campo con un'autofattura del pannello. Poi un invio, e
   si attende l'esito SDI. Ogni scrittura la conferma l'utente.

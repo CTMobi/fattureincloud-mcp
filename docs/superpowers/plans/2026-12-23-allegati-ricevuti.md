@@ -62,6 +62,7 @@ Verificati sulla versione in `uv.lock` e su Claude Desktop installato.
 **Files:** Modify: `server.py`, `manifest.json`, `server.json`, `.env.example`. Test: `tests/test_tools_attachments.py`.
 
 **Interfaces:**
+
 - Consumes: `_failure_reason(e) -> str`.
 - Produces: `_read_attachment(path) -> tuple[tuple[str, bytes] | None, str | None]`, cioè `((nome, contenuto), None)` oppure `(None, errore)`. Costanti `ATTACHMENTS_DIR`, `ATTACHMENT_EXTENSIONS`, `MAX_ATTACHMENT_BYTES = 20 * 1024 * 1024`, `ATTACHMENT_TIMEOUT = 60`.
 
@@ -193,6 +194,7 @@ def test_manifest_passes_one_optional_folder():
 **Files:** Modify: `server.py`, `manifest.json` (descrizione del tool). Test: `tests/test_tools_attachments.py`.
 
 **Interfaces:**
+
 - Consumes: `_read_attachment(path)`, `ATTACHMENT_TIMEOUT`.
 - Produces: `_upload_attachment(file: tuple[str, bytes]) -> tuple[str | None, str | None]`, cioè `(token, None)` o `(None, errore)`. L'errore dice che cosa è andato storto, chi chiama aggiunge che cosa non è stato scritto. Nei test: fixture `fic`, `_call`, `_doc`, `URL`.
 
@@ -271,6 +273,7 @@ def test_upload_sends_name_and_content(server_module):
 **Files:** Modify: `server.py`, `manifest.json` (descrizione del tool). Test: `tests/test_tools_attachments.py`.
 
 **Interfaces:**
+
 - Consumes: `_read_attachment`, `_upload_attachment`, `_received_update_warnings(before, after, entity, wanted, removed)`, `_corrected_supplier(stored, name, vat_number)`; nei test `fic`, `_call`, `_doc`, `URL`.
 - Produces: niente per altri task.
 

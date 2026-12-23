@@ -38,7 +38,10 @@ del giro:
 - TD16, TD18, TD19 e gli altri codici. Il codice è una costante, `TD17`.
 - Creare un TD17 senza una spesa già registrata. È più stretto della issue, che
   ammetteva fornitore e importi passati a mano: la spesa si registra comunque, e leggerla
-  evita di ricopiare importi.
+  evita di ricopiare importi. Vale anche per una fattura saldata per intero con un credito,
+  che non genera addebiti: prima si registra la spesa con `create_received_document`,
+  importo della fattura e `paid_date` senza `payment_account`. Così il costo resta
+  tracciato e non compare come debito.
 - Correggere numero o fornitore di una spesa già registrata: è la issue 22, un tool a sé.
 - Tool per l'anagrafica fornitori.
 - Operazioni su liste di documenti.
@@ -111,6 +114,7 @@ Annotazione `_ann()`, come `create_invoice`.
 | `date` | sì | data del TD17. Nessun default: decide il periodo IVA |
 | `original_invoice_number` | no | default: il numero sulla spesa. Se passato, vince |
 | `original_invoice_date` | solo con `original_invoice_number` | altrimenti è la data della spesa |
+| `amount_net` | no | imponibile in euro, positivo. Default: il netto della spesa (sotto) |
 | `vat_rate` / `vat_id` | no | default 22, risolti come nelle altre righe |
 | `description` | no | default: "integrazione/autofattura per acquisto servizi dall'estero" |
 | `numeration` | no | default: la serie dell'autofattura più recente |
@@ -120,6 +124,7 @@ Annotazione `_ann()`, come `create_invoice`.
 
 - il documento non è `expense` né `passive_credit_note`, ha netto zero, ha IVA diversa da
   zero (non è reverse charge) o non è in euro (il tool non converte);
+- `amount_net` passato è zero o negativo: il segno lo dà il documento;
 - la spesa non ha un numero fattura e `original_invoice_number` manca. Il numero va
   recuperato dalla fattura del fornitore: il tool non lo inventa e non usa l'id della
   transazione. Insieme al numero serve la data, perché quella della spesa può essere il
@@ -141,8 +146,9 @@ sempre dal vivo, senza cache: l'utente corregge l'anagrafica e riprova subito.
 originale. Un TD17 non precede la fattura che integra, quindi la lettura è completa e non
 cresce negli anni. Il filtro è quello per data che il server usa già.
 
-- È un duplicato se coincidono numero originale e fornitore, e le due date originali
-  distano meno di 180 giorni. Due fatture con lo stesso numero in anni consecutivi, di un
+- È un duplicato se coincidono numero originale, fornitore e segno dell'imponibile, e le
+  due date originali distano meno di 180 giorni. Il segno distingue una fattura da una nota
+  di credito che, in una serie separata, porta lo stesso numero. Due fatture con lo stesso numero in anni consecutivi, di un
   fornitore che ricomincia la numerazione a gennaio, distano circa un anno. La data della
   fattura e quella dell'addebito distano pochi giorni, anche a cavallo di fine anno: un
   confronto per anno le tratterebbe come due fatture diverse.
@@ -159,28 +165,40 @@ cresce negli anni. Il filtro è quello per data che il server usa già.
 
 La stessa lettura dà la serie di default.
 
+**Imponibile.** È quello della fattura del fornitore, e una spesa registrata dall'estratto
+della carta può averne uno diverso: l'addebito è più basso se la fattura è pagata in parte
+con un credito, e può comprendere la commissione di cambio se è in valuta estera.
+`amount_net` serve a questi casi. Quale importo usare è una scelta contabile: il tool
+prende quello che riceve e non converte valute.
+
+Se è diverso dal netto della spesa, la risposta riporta entrambi gli importi e la
+differenza in `nota_importo`, lo stesso campo di `set_payment`. Non è un `warning`: qui
+`warning` vuol dire "non inviare", mentre questa differenza l'ha chiesta chi chiama. La
+spesa resta con l'importo registrato.
+
 **Note di credito e importi negativi.** La nota di credito di un fornitore estero si
 integra con un altro TD17 a importi negativi, non con un TD04: lo dice la guida
 dell'Agenzia delle Entrate citata nella issue.
 
-- Da un `expense` il netto mantiene il suo segno. Da una `passive_credit_note` il TD17 è
-  sempre negativo, `-abs(netto)`: FIC salva le note ricevute in positivo (verificato in sola
-  lettura), e `get_situation` le tratta già così (`server.py:2095`).
+- Da un `expense` l'imponibile ha il segno del netto registrato. Da una
+  `passive_credit_note` è sempre negativo, `-abs(importo)`. Le note ricevute lette sul conto
+  hanno importi positivi; `-abs` dà comunque il segno giusto se una fosse negativa.
 - Il segno va su `net_price`, con quantità 1. La rata è negativa e `reversed`, e `type`
   resta `self_supplier_invoice`, mai `credit_note`. È la forma dell'autofattura negativa
   del pannello.
 - Il riferimento originale è la nota del fornitore, con il suo numero e la sua data, non la
-  fattura che riduce. Il controllo sui duplicati non cambia.
+  fattura che riduce.
 - La risposta riporta gli importi con il segno. Se sono negativi aggiunge una `nota`: il
   TD17 riduce un acquisto, non ne registra uno.
 
-Una nota estera si registra come `passive_credit_note`, con importo positivo. Se
-`create_received_document` possa creare un `expense` negativo non è verificato, e qui non
-serve.
+Una nota estera si registra come `passive_credit_note`, con importo positivo. Il tool
+accetta anche un `expense` negativo già presente su FIC, per esempio una fattura con totale
+negativo registrata dal pannello. Che FIC accetti di crearne uno con
+`create_received_document` non è verificato.
 
 **Corpo.** `type: self_supplier_invoice`, `e_invoice: true`, il fornitore come `entity`,
-una riga con quantità 1 e il netto della spesa con il segno descritto sopra, `ei_raw`
-con `TipoDocumento: "TD17"` e il `RegimeFiscale` letto al passo 0, nella struttura
+una riga con quantità 1 e l'imponibile con il segno descritto sopra, `ei_raw` con
+`TipoDocumento: "TD17"` e il `RegimeFiscale` letto al passo 0, nella struttura
 dell'esempio ufficiale, il riferimento alla fattura originale. Una rata unica con stato
 `reversed`, come sulle autofatture del pannello, scadenza pari a `date`, e
 `options.fix_payments`. `number` non si invia: lo assegna FIC.
@@ -315,21 +333,27 @@ nome file, eventuale errore di importazione. Comprende le fatture passive normal
   `pending_id`.
 - Regressione su `send_to_sdi`: una fattura normale valida parte ancora; con la verifica in
   5xx o in timeout non parte nulla.
-- Duplicati, a parità di numero e fornitore: date vicine rifiutate, anche a cavallo di fine
-  anno; date a un anno di distanza ammesse; 179 giorni rifiutato, 180 ammesso; elenco
-  troncato rifiutato.
+- Duplicati, a parità di numero e fornitore: segno opposto ammesso; date vicine rifiutate,
+  anche a cavallo di fine anno; date a un anno di distanza ammesse; 179 giorni rifiutato,
+  180 ammesso; elenco troncato rifiutato.
 - `send_to_sdi` su un'autofattura: XML con codice o riferimento diversi da quelli salvati,
   rifiutato; autofattura del pannello con un altro codice e senza `ei_raw`, inviata.
 - `set_payment` su un ricevuto `self_invoice`: rifiutato, nessuna scrittura.
 - Importi negativi: da `passive_credit_note` e da `expense` negativo, con segno su riga e
   rata e `type` mai `credit_note`; netto zero rifiutato; imponibile positivo nell'XML di una
   riduzione segnalato con `warning`.
+- `amount_net` in `create_self_invoice`: assente, vale il netto della spesa; diverso,
+  `nota_importo` con i due importi e nessun `warning`; su una nota di credito il TD17 resta
+  negativo; zero o negativo rifiutato.
 - `pending_id`: `amount_net` o `amount_vat` passati insieme, rifiutati; `paid_date` su una
   rata unica con ritenuta ne conserva l'importo; su più rate è rifiutato.
 - Prova dal vivo prima di usarlo sulle altre: una bozza sola, su una spesa di importo
   piccolo, confrontata campo per campo con un'autofattura del pannello. Poi un invio, e
   si attende l'esito SDI. Alla prima nota di credito estera si ripete il confronto con
   l'autofattura negativa. Ogni scrittura la conferma l'utente.
+- Prova dal vivo su una spesa saldata con un credito: registrata con `paid_date` e senza
+  conto, deve risultare pagata. Il codice lo permette già, come FIC la tratti non è
+  verificato. Se la rifiuta o la lascia aperta, si rivede il vincolo della spesa.
 
 ## Lasciato a chi implementa
 

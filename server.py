@@ -471,6 +471,34 @@ def _received_update_warnings(before, after, entity, wanted, removed):
     return warnings
 
 
+def _received_twin_warning(doc_id, doc_type, number, entity):
+    """Another received document with the same number and supplier, which may be
+    the same invoice recorded twice. It runs after the write, so it never raises."""
+    if not number:
+        return None
+    # the `q` syntax does not say how to escape these: a number must not be
+    # able to change the filter
+    if "'" in number or "\\" in number or not number.isprintable():
+        return ("Ricerca dei doppioni saltata: il numero contiene caratteri che il filtro di "
+                "FattureInCloud non accetta.")
+    try:
+        docs, truncated = _all_pages(
+            received_api.list_received_documents, company_id=COMPANY_ID, type=doc_type,
+            q=f"invoice_number = '{number}'", fieldset="detailed")
+        found = [d.to_dict() for d in docs]
+        twins = [f"ID {d.get('id')} del {d.get('date')}" for d in found
+                 if d.get("id") != doc_id and _same_supplier(entity, d.get("entity") or {})]
+    except Exception as e:
+        print(f"[update_received_document] ricerca dei doppioni fallita: {e!r}", file=sys.stderr)
+        return "Ricerca dei doppioni non riuscita: controlla che la fattura non sia registrata due volte."
+    warnings = []
+    if twins:
+        warnings.append(f"Possibile doppia registrazione, stesso numero e stesso fornitore: {', '.join(twins)}.")
+    if truncated:
+        warnings.append("Ricerca dei doppioni incompleta: i documenti con questo numero sono troppi.")
+    return " ".join(warnings) or None
+
+
 def _payment_terms_of(doc):
     """Stored payment terms of a document's first installment."""
     return ((doc.get("payments_list") or [{}])[0] or {}).get("payment_terms") or {}
@@ -3407,6 +3435,10 @@ async def call_tool(name: str, arguments: dict) -> list[TextContent]:
                 result["changes"] = {f: {"old": old[f], "requested": wanted[f]} for f in changed}
                 warnings.append("Modifica inviata, ma la rilettura del documento è fallita: verifica "
                                 "dal pannello FattureInCloud che cosa è stato salvato.")
+            twin_warning = _received_twin_warning(
+                doc_id, result["type"], data.get("invoice_number", old["invoice_number"]), entity)
+            if twin_warning:
+                warnings.append(twin_warning)
             if removed:
                 result["removed_supplier_fields"] = removed
             result["message"] = f"Documento ricevuto {doc_id} aggiornato: {', '.join(changed)}."

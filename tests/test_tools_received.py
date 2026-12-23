@@ -267,3 +267,57 @@ def test_a_placeholder_vat_number_is_not_reported(server_module, after):
     result, _ = _update(server_module, before, _doc(entity=after), supplier_name="Beta Ltd")
     assert result["removed_supplier_fields"] == ["address_city", "id"]
     assert "warning" not in result
+
+
+def test_a_twin_is_reported_even_when_only_the_supplier_changes(server_module):
+    itself, twin = _doc(entity=NEW), _doc(id=50, date="2026-01-09", entity=NEW)
+    result, api = _update(server_module, _doc(), itself, twins=[itself, twin], **SUPPLIER)
+    assert "ID 50 del 2026-01-09" in result["warning"]
+    assert "99" not in result["warning"]
+    kwargs = api.search.call_args.kwargs
+    assert kwargs["q"] == "invoice_number = 'OLD-1'" and kwargs["type"] == "expense"
+
+
+def test_the_same_number_from_another_supplier_is_not_a_twin(server_module):
+    itself, other = _doc(entity=NEW), _doc(id=50, entity={"name": "Gamma"})
+    result, _ = _update(server_module, _doc(), itself, twins=[itself, other], **SUPPLIER)
+    assert result["success"] is True and "warning" not in result
+
+
+@pytest.mark.parametrize("stored, arguments, after", [
+    ("OLD-1", {"invoice_number": "12'A"}, {"invoice_number": "12'A"}),
+    ("OLD-1", {"invoice_number": "12\\A"}, {"invoice_number": "12\\A"}),
+    ("12\tA", SUPPLIER, {"invoice_number": "12\tA", "entity": NEW}),
+])
+def test_a_number_that_could_change_the_filter_is_not_searched(server_module, stored, arguments, after):
+    result, api = _update(server_module, _doc(invoice_number=stored), _doc(**after), **arguments)
+    api.search.assert_not_called()
+    assert result["success"] is True and "doppioni" in result["warning"]
+
+
+def test_a_document_without_a_number_is_not_searched(server_module):
+    result, api = _update(server_module, _doc(invoice_number=None),
+                          _doc(invoice_number=None, entity=NEW), **SUPPLIER)
+    api.search.assert_not_called()
+    assert result["success"] is True and "warning" not in result
+
+
+def test_a_failed_search_is_a_warning(server_module):
+    result, _ = _update(server_module, _doc(), _doc(**NUMBER), twins=ApiException(status=500), **NUMBER)
+    assert result["success"] is True and "doppioni" in result["warning"]
+
+
+@pytest.mark.parametrize("found, words", [
+    ([], ["doppioni"]), ([_doc(id=50, **NUMBER)], ["doppioni", "ID 50"]),
+])
+def test_a_truncated_search_is_a_warning(server_module, found, words):
+    with patch.object(server_module, "_all_pages", return_value=(found, True)):
+        result, _ = _update(server_module, _doc(), _doc(**NUMBER), **NUMBER)
+    assert result["success"] is True and all(w in result["warning"] for w in words)
+
+
+def test_twins_are_searched_even_when_the_read_back_fails(server_module):
+    result, api = _update(server_module, _doc(), ApiException(status=500),
+                          twins=[_doc(id=50, **NUMBER)], **NUMBER)
+    assert api.search.call_args.kwargs["q"] == "invoice_number = 'FT-1'"
+    assert result["success"] is True and "ID 50" in result["warning"]

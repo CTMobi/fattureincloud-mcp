@@ -94,3 +94,123 @@ def test_corrected_supplier_lists_the_removed_fields(server_module):
     assert server_module._corrected_supplier(stored, "Acme S.r.l.", None)[1] == []
     placeholder = {**NO_VAT, "vat_number": "-"}
     assert server_module._corrected_supplier(placeholder, "Beta Ltd", None)[1] == ["address_city", "id"]
+
+
+def _update(server, before, after=None, twins=(), put_error=None, **arguments):
+    """`before` e `after` sono le due letture, `twins` l'esito della ricerca dei doppioni.
+    Una lettura o una ricerca che fallisce si passa come eccezione."""
+    reads = [r if isinstance(r, Exception) else MagicMock(data=r) for r in (before, after or before)]
+    found = twins if isinstance(twins, Exception) else [MagicMock(data=list(twins), last_page=1)]
+    api = server.received_api
+    with patch.object(api, "get_received_document", side_effect=reads) as get, \
+         patch.object(api, "modify_received_document", side_effect=put_error) as put, \
+         patch.object(api, "list_received_documents", side_effect=found) as search:
+        out = asyncio.run(server.call_tool("update_received_document",
+                                           {"document_id": 99, **arguments}))
+    return json.loads(out[0].text), MagicMock(get=get, put=put, search=search)
+
+
+def _sent(api):
+    return api.put.call_args.kwargs["modify_received_document_request"]["data"]
+
+
+NUMBER = {"invoice_number": "FT-1"}
+SUPPLIER = {"supplier_name": "Beta Ltd", "supplier_vat_number": "IE0000002X"}
+
+
+def test_number_only_echoes_the_rest(server_module):
+    unpaid = {"id": 4, "amount": 10.0, "due_date": "2026-03-10", "status": "reversed"}
+    stored = {"type": "passive_credit_note", "payments_list": [RATE, unpaid]}
+    before, after = _doc(**stored), _doc(**stored, invoice_number="FT 12/A")
+    result, api = _update(server_module, before, after, invoice_number=" FT 12/A ")
+    sent = _sent(api)
+    assert sent.pop("entity") == before.to_dict()["entity"]
+    assert sent == {**stored, "invoice_number": "FT 12/A"}
+    assert result == {
+        "success": True, "id": 99, "type": "passive_credit_note",
+        "changes": {"invoice_number": {"old": "OLD-1", "new": "FT 12/A"}},
+        "message": "Documento ricevuto 99 aggiornato: invoice_number.",
+    }
+
+
+def test_new_supplier_does_not_inherit_the_old_one(server_module):
+    result, api = _update(server_module, _doc(), _doc(entity=NEW), **SUPPLIER)
+    assert _sent(api)["entity"] == NEW
+    assert "invoice_number" not in _sent(api) and "items_list" not in _sent(api)
+    assert result["changes"] == {
+        "supplier_name": {"old": "Acme SRL", "new": "Beta Ltd"},
+        "supplier_vat_number": {"old": "IT00000000001", "new": "IE0000002X"},
+    }
+    assert result["removed_supplier_fields"] == ["address_city", "id", "tax_code"]
+    assert "warning" not in result
+
+
+def test_document_without_installments_sends_none(server_module):
+    _, api = _update(server_module, _doc(payments_list=None), **NUMBER)
+    assert "payments_list" not in _sent(api)
+
+
+@pytest.mark.parametrize("arguments, field", [
+    ({}, "invoice_number"),
+    ({"invoice_number": "  "}, "invoice_number"),
+    ({"invoice_number": 12}, "invoice_number"),
+    ({"invoice_number": "FT\n12"}, "invoice_number"),
+    ({"supplier_name": ""}, "supplier_name"),
+    ({"supplier_name": "Beta\tLtd"}, "supplier_name"),
+    ({"supplier_name": "Beta\u00a0Ltd"}, "supplier_name"),
+    ({"supplier_vat_number": "IE\u200b0000002X"}, "supplier_vat_number"),
+    ({"supplier_vat_number": "-"}, "supplier_vat_number"),
+])
+def test_invalid_arguments_are_refused_before_reading(server_module, arguments, field):
+    result, api = _update(server_module, _doc(), **arguments)
+    assert result["success"] is False and field in result["error"]
+    api.get.assert_not_called()
+    api.put.assert_not_called()
+
+
+@pytest.mark.parametrize("over, arguments, words", [
+    ({"e_invoice": True}, NUMBER, "SDI"),
+    ({"e_invoice": None}, NUMBER, "e_invoice"),
+    ({"locked": True}, NUMBER, "bloccato"),
+    ({}, {"supplier_name": "Beta Ltd"}, "supplier_vat_number"),
+    ({"entity": None}, NUMBER, "supplier_name"),
+])
+def test_refused_documents_are_not_written(server_module, over, arguments, words):
+    result, api = _update(server_module, _doc(**over), **arguments)
+    assert result["success"] is False and words in result["error"]
+    api.put.assert_not_called()
+
+
+def test_same_values_write_nothing(server_module):
+    result, api = _update(server_module, _doc(), invoice_number="OLD-1",
+                          supplier_name="Acme SRL", supplier_vat_number="IT00000000001")
+    assert result["success"] is True and result["changes"] == {}
+    api.put.assert_not_called()
+
+
+def test_a_different_spelling_is_written(server_module):
+    _, api = _update(server_module, _doc(), supplier_name="Acme S.r.l.")
+    assert _sent(api)["entity"]["name"] == "Acme S.r.l." and _sent(api)["entity"]["id"] == 7
+
+
+def test_failed_put_is_an_error_and_is_not_read_back(server_module):
+    result, api = _update(server_module, _doc(),
+                          put_error=ApiException(status=409, reason="Conflict"), **NUMBER)
+    assert result["success"] is False and "409" in result["error"]
+    assert api.get.call_count == 1
+    api.search.assert_not_called()
+
+
+def test_failed_read_back_reports_what_was_requested(server_module):
+    result, _ = _update(server_module, _doc(), ApiException(status=500), **NUMBER)
+    assert result["success"] is True
+    assert result["changes"] == {"invoice_number": {"old": "OLD-1", "requested": "FT-1"}}
+    assert "rilettura" in result["warning"].lower()
+
+
+def test_update_received_document_is_annotated(server_module):
+    tool = next(t for t in asyncio.run(server_module.list_tools())
+                if t.name == "update_received_document")
+    assert tool.annotations.destructiveHint and tool.annotations.idempotentHint
+    assert not tool.annotations.readOnlyHint
+    assert tool.inputSchema["required"] == ["document_id"]

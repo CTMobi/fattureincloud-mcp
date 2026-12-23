@@ -398,6 +398,16 @@ def _corrected_supplier(stored, name, vat_number):
     return passed, removed, None
 
 
+_CORRECTABLE_FIELDS = ("invoice_number", "supplier_name", "supplier_vat_number")
+
+
+def _correctable_values(doc):
+    """The three values `update_received_document` corrects, as stored."""
+    entity = doc.get("entity") or {}
+    return dict(zip(_CORRECTABLE_FIELDS, (
+        doc.get("invoice_number"), entity.get("name"), entity.get("vat_number"))))
+
+
 def _payment_terms_of(doc):
     """Stored payment terms of a document's first installment."""
     return ((doc.get("payments_list") or [{}])[0] or {}).get("payment_terms") or {}
@@ -1764,6 +1774,30 @@ async def list_tools():
                 "required": ["supplier_name", "amount_net"]
             },
             annotations=_ann(),
+        ),
+        Tool(
+            name="update_received_document",
+            description=(
+                "Corregge numero fattura, nome e partita IVA del fornitore di un documento ricevuto "
+                "già registrato, senza toccare importi, righe e rate. Rifiuta i documenti arrivati "
+                "dallo SDI e quelli bloccati. Quando cambia il nome passare anche la partita IVA, "
+                "uguale o nuova: dice se il fornitore è un altro, e in quel caso id, indirizzo e altri "
+                "dati del vecchio si perdono. Se la risposta riporta un warning, riferirlo all'utente. "
+                "IMPORTANTE: Chiedere sempre conferma all'utente prima di eseguire."
+            ),
+            inputSchema={
+                "type": "object",
+                "properties": {
+                    "document_id": {"type": "integer", "description": "ID del documento ricevuto"},
+                    "invoice_number": {"type": "string", "minLength": 1, "description": "Numero della fattura del fornitore, salvato così com'è salvo gli spazi ai bordi"},
+                    "supplier_name": {"type": "string", "minLength": 1, "description": "Ragione sociale del fornitore, come sulla fattura"},
+                    "supplier_vat_number": {"type": "string", "minLength": 1, "description": "Partita IVA o identificativo fiscale estero del fornitore"}
+                },
+                "required": ["document_id"]
+            },
+            # another supplier drops the old one's id, address and tax code,
+            # which this server cannot reconstruct
+            annotations=_ann(destructive=True, idempotent=True),
         ),
     ]
 
@@ -3238,6 +3272,81 @@ async def call_tool(name: str, arguments: dict) -> list[TextContent]:
             else:
                 result["warning"] = ("Il documento creato non riporta scadenze: verifica il "
                                      "pagamento dal pannello FattureInCloud.")
+            return [TextContent(type="text", text=json.dumps(result, indent=2, ensure_ascii=False))]
+
+        elif name == "update_received_document":
+            doc_id = arguments["document_id"]
+            wanted = {}
+            for field in _CORRECTABLE_FIELDS:
+                value = arguments.get(field)
+                if value is None:
+                    continue
+                # before the strip: a line break or an invisible character comes
+                # from a bad paste, and would be saved without anyone seeing it
+                if not isinstance(value, str) or not value.isprintable() or not _text_key(value):
+                    return _error(f"{field} non valido: serve un testo con almeno una lettera o "
+                                  "una cifra, senza a capo, tabulazioni o caratteri invisibili.")
+                wanted[field] = value.strip()
+            if not wanted:
+                return _error(f"Nessun campo da correggere: passa almeno uno tra "
+                              f"{', '.join(_CORRECTABLE_FIELDS)}.")
+
+            before_doc = received_api.get_received_document(
+                company_id=COMPANY_ID, document_id=doc_id, fieldset="detailed"
+            ).data
+            before = before_doc.to_dict()
+            # absent is refused too: when in doubt nothing is written
+            if before.get("e_invoice") is not False:
+                return _error(
+                    f"Il documento {doc_id} è arrivato dallo SDI: numero e fornitore vengono "
+                    "dalla fattura elettronica e non si correggono." if before.get("e_invoice") else
+                    f"L'API non riporta e_invoice per il documento {doc_id}: non si può escludere "
+                    "che arrivi dallo SDI, quindi non viene modificato."
+                )
+            if before.get("locked"):
+                return _error(f"Il documento {doc_id} è bloccato in FattureInCloud: non si può modificare.")
+            entity, removed, supplier_error = _corrected_supplier(
+                before.get("entity"), wanted.get("supplier_name"), wanted.get("supplier_vat_number"))
+            if supplier_error:
+                return _error(supplier_error)
+
+            old = _correctable_values(before)
+            changed = [f for f, value in wanted.items() if value != old[f]]
+            result = {"success": True, "id": doc_id, "type": _enum_value(before.get("type")), "changes": {}}
+            if not changed:
+                result["message"] = f"Documento ricevuto {doc_id} già corretto: nessuna modifica."
+                return [TextContent(type="text", text=json.dumps(result, indent=2, ensure_ascii=False))]
+
+            # `type` and `entity` go in every PUT: the SDK defaults the first,
+            # the API requires the second. items_list is left out, like set_payment
+            data = {"type": result["type"], "entity": entity}
+            if before.get("payments_list"):
+                data["payments_list"] = [_payment_entry(p) for p in before["payments_list"]]
+            if "invoice_number" in changed:
+                data["invoice_number"] = wanted["invoice_number"]
+            received_api.modify_received_document(
+                company_id=COMPANY_ID, document_id=doc_id,
+                modify_received_document_request={"data": data}
+            )
+
+            # the write happened: from here on nothing may report a failure
+            warnings = []
+            try:
+                after_doc = received_api.get_received_document(
+                    company_id=COMPANY_ID, document_id=doc_id, fieldset="detailed"
+                ).data
+                new = _correctable_values(after_doc.to_dict())
+                result["changes"] = {f: {"old": old[f], "new": new[f]} for f in changed}
+            except Exception as e:
+                print(f"[{name}] rilettura fallita dopo la scrittura: {e!r}", file=sys.stderr)
+                result["changes"] = {f: {"old": old[f], "requested": wanted[f]} for f in changed}
+                warnings.append("Modifica inviata, ma la rilettura del documento è fallita: verifica "
+                                "dal pannello FattureInCloud che cosa è stato salvato.")
+            if removed:
+                result["removed_supplier_fields"] = removed
+            result["message"] = f"Documento ricevuto {doc_id} aggiornato: {', '.join(changed)}."
+            if warnings:
+                result["warning"] = " ".join(warnings)
             return [TextContent(type="text", text=json.dumps(result, indent=2, ensure_ascii=False))]
 
         else:

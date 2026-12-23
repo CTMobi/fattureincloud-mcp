@@ -285,11 +285,19 @@ def test_a_refused_document_carries_the_reason(server_module, status):
 def test_an_unreadable_reason_does_not_hide_the_status(server_module):
     payload, _ = _status(server_module, "discarded", ServiceException(status=503))
     assert payload["ei_status"] == "discarded" and payload["warning"]
+    assert "rejection_reason" not in payload
+
+
+@pytest.mark.parametrize("reason", [
+    NotFoundException(status=404), GetEInvoiceRejectionReasonResponse(data=None)])
+def test_a_missing_reason_is_not_a_failed_read(server_module, reason):
+    payload, _ = _status(server_module, "error", reason)
+    assert payload["rejection_reason"] is None and "warning" not in payload
 ```
 
-- [ ] **Step 2: Eseguirli.** Atteso: falliscono gli stati mancanti, `sent`, il motivo e il `warning`.
+- [ ] **Step 2: Eseguirli.** Atteso: falliscono gli stati mancanti, `sent`, il motivo, il motivo assente e il `warning`.
 
-- [ ] **Step 3: Implementare.** Restano le descrizioni di oggi per `not_sent`, `pending`, `accepted`, `not_delivered`, `delivered` e assente. Le altre:
+- [ ] **Step 3: Implementare.** Il documento è appena stato letto, quindi un 404 sul motivo vuol dire che FIC non ne ha uno: `rejection_reason: null`, senza `warning`. Restano le descrizioni di oggi per `not_sent`, `pending`, `accepted`, `not_delivered`, `delivered` e assente. Le altre:
 
   | Stato | Descrizione |
   | --- | --- |
@@ -368,6 +376,7 @@ def test_a_self_invoice_is_not_rewritten(server_module, name, arguments, doc):
 - Consumes: `_original_reference` (task 2), `_all_pages`, `get_total_from_doc`.
 - Produces:
   - `_resolve_supplier(supplier_id: int | None, entity: dict) -> tuple[dict | None, str | None, list[dict]]`: fornitore, errore, candidati `{"id", "name"}`.
+  - `_entity_of_supplier(supplier: dict) -> dict`: l'anagrafica da copiare nel documento. Prende da `supplier` i campi non vuoti tra `id`, `name`, `vat_number`, `tax_code`, `address_street`, `address_city`, `address_postal_code`, `address_province` e `country`, e aggiunge `ei_code: "0000000"`. Non si riusa `build_entity_from_client`: cerca il codice destinatario tra i **clienti**, dove lo stesso id è un'altra azienda.
   - `_self_invoices_since(year: int) -> tuple[list[dict], bool]`: documenti con `date >= '{year}-01-01'`, `fieldset="detailed"`, e il flag di elenco troncato.
   - `_duplicate_self_invoice(documents, *, number: str, date: datetime.date, supplier: dict, negative: bool) -> dict | None`
   - `_latest_numeration(documents) -> str | None`
@@ -376,7 +385,8 @@ def test_a_self_invoice_is_not_rewritten(server_module, name, arguments, doc):
 
 ```python
 SUPPLIER = {"id": 7, "name": "Example Cloud Ltd", "vat_number": "IE0000000X",
-            "address_street": "1 Example Street", "address_city": "Dublin", "country": "Irlanda"}
+            "address_street": "1 Example Street", "address_city": "Dublin",
+            "address_postal_code": "D01", "country": "Irlanda"}
 
 
 def _duplicate(server, docs, number="INV-1", date="2026-03-05", negative=False, supplier=SUPPLIER):
@@ -460,7 +470,7 @@ def test_incomplete_self_invoices_are_skipped(server_module):
 - Consumes: tutti gli helper dei task 2 e 5, `build_items_list`, `_strip_local_fields`, `_iso_date`, `_stored_totals`.
 - Produces: il tool `create_self_invoice`, argomenti come nella tabella della spec, `required: ["received_document_id", "date"]`, annotazione `_ann()`. Risposta: `success`, `id`, `number`, `numeration`, `type`, `status: "bozza"`, `date`, `supplier`, `amount_net`, `amount_vat`, `total`, `ei_status`, `original_invoice: {number, date}`, `td_code`, `xml_valid` (`true`/`false`/`null`), `xml_errors`; se serve `nota`, `nota_importo`, `warning`.
 
-- [ ] **Step 1: Scrivere l'helper e i test del corpo inviato.** `_create(server, args=None, expense=None, supplier=SUPPLIER, existing=(), pages=1, verify=VERIFIED, xml=None) -> tuple[dict, MagicMock]` sostituisce `get_received_document`, `get_supplier`, `list_suppliers`, `list_issued_documents`, `create_issued_document`, `verify_e_invoice_xml` e `get_e_invoice_xml`. La spesa di base è `expense`, numero `INV-1`, data `2026-03-05`, netto 100, IVA 0, EUR, nome del fornitore; `existing` di base contiene un'autofattura con numero `OLD-1`; `create_issued_document` restituisce il corpo ricevuto passato da `CreateIssuedDocumentRequest`, con `id` 42 e `number` 4, così ciò che l'SDK perderebbe si vede.
+- [ ] **Step 1: Scrivere l'helper e i test del corpo inviato.** `_create(server, args=None, expense=None, supplier=SUPPLIER, existing=(), pages=1, verify=VERIFIED, xml=None) -> tuple[dict, MagicMock]` sostituisce `get_received_document`, `get_supplier`, `list_suppliers`, `list_issued_documents`, `create_issued_document`, `verify_e_invoice_xml` e `get_e_invoice_xml`. Sostituisce anche `clients_api.get_client`, con un cliente 7 che ha `ei_code` `ABCDEFG`: se il codice destinatario venisse dai clienti, il test del corpo fallirebbe. La spesa di base è `expense`, numero `INV-1`, data `2026-03-05`, netto 100, IVA 0, EUR, nome del fornitore; `existing` di base contiene un'autofattura con numero `OLD-1`; `create_issued_document` restituisce il corpo ricevuto passato da `CreateIssuedDocumentRequest`, con `id` 42 e `number` 4, così ciò che l'SDK perderebbe si vede.
 
 ```python
 def test_create_self_invoice_body(server_module):
@@ -471,9 +481,10 @@ def test_create_self_invoice_body(server_module):
     assert body["type"] == "self_supplier_invoice" and body["e_invoice"] is True
     assert body["date"] == "2026-03-20" and body["numeration"] == "Autofattura"
     assert "number" not in body
-    assert body["entity"]["id"] == 7 and body["entity"]["ei_code"] == "0000000"
+    assert body["entity"] == {**SUPPLIER, "ei_code": "0000000"}
     assert body["items_list"][0]["qty"] == 1
     assert body["items_list"][0]["net_price"] == 100.0
+    assert body["items_list"][0]["vat"] == {"id": 0}  # il 22% attivo in VAT_TYPES
     assert body["items_list"][0]["name"] == \
         "integrazione/autofattura per acquisto servizi dall'estero"
     assert body["payments_list"] == [
@@ -504,9 +515,25 @@ def test_a_reduction_is_a_negative_td17(server_module, expense):
     assert payload["total"] == -122.0 and payload["nota"] and "warning" not in payload
 
 
-@pytest.mark.parametrize("doc_type,sign", [("expense", 1), ("passive_credit_note", -1)])
-def test_amount_net_replaces_the_expense_net(server_module, doc_type, sign):
-    payload, create = _create(server_module, {"amount_net": 150.004}, {"type": doc_type},
+@pytest.mark.parametrize("sign", [1, -1])
+@pytest.mark.parametrize("args,vat_id,total", [
+    ({"vat_rate": 10}, 3, 110.0),
+    ({"vat_id": 3}, 3, 110.0),
+    ({"vat_rate": 0}, 6, 100.0),       # un solo 0% attivo: non è ambiguo
+])
+def test_the_vat_rate_reaches_the_line(server_module, args, vat_id, total, sign):
+    payload, create = _create(server_module, args, {"amount_net": sign * 100.0},
+                              xml=_xml(taxable=f"{sign * 100:.2f}"))
+    body = create.call_args.kwargs["create_issued_document_request"]["data"]
+    assert body["items_list"][0]["vat"] == {"id": vat_id}
+    assert body["payments_list"][0]["amount"] == payload["total"] == sign * total
+
+
+@pytest.mark.parametrize("doc_type,net,sign", [
+    ("expense", 100.0, 1), ("expense", -100.0, -1), ("passive_credit_note", 100.0, -1)])
+def test_amount_net_replaces_the_expense_net(server_module, doc_type, net, sign):
+    payload, create = _create(server_module, {"amount_net": 150.004},
+                              {"type": doc_type, "amount_net": net},
                               xml=_xml(taxable=f"{sign * 150:.2f}"))
     body = create.call_args.kwargs["create_issued_document_request"]["data"]
     assert body["items_list"][0]["net_price"] == sign * 150.0
@@ -538,6 +565,16 @@ LONG = "X" * 21
 def test_create_self_invoice_refuses(server_module, args, expense, word):
     payload, create = _create(server_module, args, expense)
     assert payload["success"] is False and word in payload["error"]
+    create.assert_not_called()
+
+
+@pytest.mark.parametrize("net", [100.0, -100.0])
+def test_an_ambiguous_zero_rate_is_refused(server_module, net):
+    rates = MagicMock(data=[_sdk_obj({"id": i, "value": 0.0, "description": f"Natura {i}",
+                                      "is_disabled": False, "default": False}) for i in (6, 7)])
+    with patch.object(server_module.info_api, "list_vat_types", return_value=rates):
+        payload, create = _create(server_module, {"vat_rate": 0}, {"amount_net": net})
+    assert payload["success"] is False and "vat_id" in payload["error"]
     create.assert_not_called()
 
 
@@ -587,7 +624,7 @@ def test_a_credit_with_a_positive_xml_is_flagged(server_module):
 
 - [ ] **Step 3: Eseguirli.** Atteso: `Tool 'create_self_invoice' non trovato`.
 
-- [ ] **Step 4: Implementare.** Ordine: argomenti, spesa, fornitore, elenco delle autofatture (duplicati, poi serie), riga con `build_items_list`, creazione, verifica, lettura dell'XML. Verifica e lettura non fanno mai uscire un'eccezione. `amount_net` si arrotonda a due decimali. Un XML sbagliato produce un `warning` che dice di non inviare e di usare `delete_invoice`; un controllo non riuscito ne produce uno diverso, che dice di non ricreare la bozza. I valori del passo 0 stanno nelle costanti `SELF_INVOICE_*`; se differiscono da quelli nei test, si aggiornano entrambi.
+- [ ] **Step 4: Implementare.** Ordine: argomenti, spesa, fornitore, elenco delle autofatture (duplicati, poi serie), riga con `build_items_list`, creazione, verifica, lettura dell'XML. Verifica e lettura non fanno mai uscire un'eccezione. `amount_net` si arrotonda a due decimali ed è un valore senza segno: il segno resta quello del documento, quindi su un `expense` negativo 150 diventa -150. Un XML sbagliato produce un `warning` che dice di non inviare e di usare `delete_invoice`; un controllo non riuscito ne produce uno diverso, che dice di non ricreare la bozza. I valori del passo 0 stanno nelle costanti `SELF_INVOICE_*`; se differiscono da quelli nei test, si aggiornano entrambi.
 
 - [ ] **Step 5: Dichiarare il tool.** La descrizione dice: crea una bozza e non invia mai; chiede conferma all'utente; `warning` vuol dire non inviare; niente chiamate in parallelo sulla stessa spesa; una nota di credito produce un TD17 negativo; il fornitore deve avere paese, indirizzo e città in anagrafica. Aggiungere manifest, riga e conteggio nel README, permessi `issued_documents.self_invoices:a` ed `entity.suppliers:r`, voce `- NEW:` nel CHANGELOG.
 

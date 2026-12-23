@@ -154,6 +154,9 @@ cresce negli anni. Il filtro è quello per data che il server usa già.
   confrontano senza spazi ai bordi e maiuscole.
 - Se l'autofattura trovata non riporta la data originale, conta come duplicato. Nel dubbio
   si rifiuta: un falso allarme si risolve nel pannello, un doppio invio no.
+- Per lo stesso motivo conta come duplicato possibile un'autofattura dello stesso fornitore
+  senza alcun riferimento leggibile, se la sua data non precede quella della fattura. Il
+  rifiuto lo dice, e una corrispondenza certa ha la precedenza.
 - Il rifiuto riporta id, numero, data ed `ei_status` di quella trovata. Se è `discarded`,
   dice di correggerla nel pannello e reinviarla con `send_to_sdi`.
 - Se l'elenco supera comunque il tetto di pagine, rifiuto: un controllo parziale non basta

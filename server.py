@@ -686,7 +686,9 @@ def _duplicate_self_invoice(documents, *, number, date, supplier, negative):
     A credit note may carry the number of an invoice, hence the sign; a supplier
     that restarts its numbering reuses a number after about a year, hence the
     180 days. What cannot be read counts as a duplicate: a false alarm is solved
-    in the panel, a TD17 sent twice is not."""
+    in the panel, a TD17 sent twice is not. So does a self-invoice of the same
+    supplier that names no invoice, unless it is older than this one."""
+    possible = None
     for doc in documents:
         total = get_total_from_doc(doc)
         if total and (total < 0) != negative:
@@ -694,10 +696,13 @@ def _duplicate_self_invoice(documents, *, number, date, supplier, negative):
         entity = doc.get("entity") or {}
         if not any(_same_text(entity.get(k), supplier.get(k)) for k in ("id", "vat_number", "name")):
             continue
-        for other_number, other_date in _original_references(doc):
+        references = _original_references(doc)
+        if not references and str(doc.get("date") or "9999")[:10] >= f"{date:%Y-%m-%d}":
+            possible = possible or doc
+        for other_number, other_date in references:
             if _same_text(other_number, number) and _within_180_days(date, other_date):
                 return doc
-    return None
+    return possible
 
 
 def _within_180_days(date, iso_date):
@@ -708,8 +713,9 @@ def _within_180_days(date, iso_date):
 
 
 def _latest_numeration(documents):
-    """Numeration of the most recent self-invoice that has one, or None."""
-    numbered = [d for d in documents if d.get("numeration")]
+    """Numeration of the most recent self-invoice that has one, or None. An empty
+    string is FIC's default series, not a missing value."""
+    numbered = [d for d in documents if d.get("numeration") is not None]
     latest = max(numbered, key=lambda d: (str(d.get("date") or ""), d.get("id") or 0), default={})
     return latest.get("numeration")
 
@@ -809,8 +815,13 @@ def create_self_invoice(arguments):
         ei_status = _enum_value(duplicate.get("ei_status"))
         hint = (" Correggila dal pannello e reinviala con send_to_sdi."
                 if ei_status in ("discarded", "rejected", "error") else "")
+        message = (f"Esiste già un'autofattura per la fattura {number} di {supplier.get('name')}.{hint}"
+                   if _original_references(duplicate) else
+                   f"Un'autofattura di {supplier.get('name')} non ha il riferimento alla fattura "
+                   f"originale: potrebbe integrare già la {number}. Controllala dal pannello; se "
+                   "riguarda un'altra fattura, crea il TD17 dal pannello.")
         return _error(
-            f"Esiste già un'autofattura per la fattura {number} di {supplier.get('name')}.{hint}",
+            message,
             autofattura_esistente={
                 "id": duplicate.get("id"), "number": duplicate.get("number"),
                 "date": str(duplicate.get("date") or "")[:10], "ei_status": ei_status})

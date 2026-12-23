@@ -383,6 +383,24 @@ def test_incomplete_self_invoices_are_skipped(server_module):
     # la più recente è quella con la data più alta, non con l'id più alto
     older = _self_doc(id=99, date="2025-06-01", numeration="Vecchia")
     assert server_module._latest_numeration([older, _self_doc()]) == "Autofattura"
+    # la serie predefinita è una serie, non un dato mancante
+    assert server_module._latest_numeration([older, _self_doc(numeration="")]) == ""
+
+
+@pytest.mark.parametrize("doc,found", [
+    ({}, True),
+    ({"date": "2026-03-05"}, True),                    # stesso giorno della fattura
+    ({"date": "2026-03-04"}, False),                   # precede la fattura: non la integra
+    ({"entity": {"id": 8, "name": "Altro"}}, False),
+])
+@pytest.mark.parametrize("ei_raw", [None, _raw(refs=())])
+def test_a_self_invoice_without_reference_may_be_the_duplicate(server_module, ei_raw, doc, found):
+    assert bool(_duplicate(server_module, [_self_doc(ei_raw=ei_raw, **doc)])) is found
+
+
+def test_a_certain_duplicate_wins_over_a_possible_one(server_module):
+    unreadable = _self_doc(id=1, ei_raw=None)
+    assert _duplicate(server_module, [unreadable, _self_doc(id=2)])["id"] == 2
 
 
 def _resolve(server, supplier_id=None, entity=None, suppliers=(SUPPLIER,), pages=1):
@@ -732,8 +750,15 @@ def test_an_empty_numeration_is_the_default_series(server_module):
 
 
 def test_a_missing_numeration_says_how_to_ask_for_the_default_series(server_module):
-    payload, _ = _create(server_module, existing=[_self_doc(numeration="", ei_raw=None)])
+    payload, _ = _create(server_module, existing=[])
     assert "vuota" in payload["error"]
+
+
+def test_a_possible_duplicate_says_why(server_module):
+    payload, create = _create(server_module, existing=[_self_doc(id=9, ei_raw=None)])
+    assert payload["success"] is False and payload["autofattura_esistente"]["id"] == 9
+    assert "riferimento" in payload["error"] and "Esiste già" not in payload["error"]
+    create.assert_not_called()
 
 
 FORBIDDEN = ApiException(status=403, reason="Forbidden",

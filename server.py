@@ -3438,14 +3438,14 @@ async def call_tool(name: str, arguments: dict) -> list[TextContent]:
             warnings = []
             # what the duplicates are searched with: the values sent, until the
             # read back says what was stored
-            searched = (result["type"], data.get("invoice_number", old["invoice_number"]), entity)
+            searched = (data.get("invoice_number", old["invoice_number"]), entity)
             try:
                 after_doc = received_api.get_received_document(
                     company_id=COMPANY_ID, document_id=doc_id, fieldset="detailed"
                 ).data
                 after = after_doc.to_dict()
                 new = _correctable_values(after)
-                searched = (_enum_value(after.get("type")), new["invoice_number"], after.get("entity") or {})
+                searched = (new["invoice_number"], after.get("entity") or {})
                 warnings += _received_update_warnings(
                     before_doc, after_doc, entity, {f: wanted[f] for f in changed}, removed)
                 result["changes"] = {f: {"old": old[f], "new": new[f]} for f in changed}
@@ -3460,7 +3460,7 @@ async def call_tool(name: str, arguments: dict) -> list[TextContent]:
                 warnings.append("La partita IVA è cambiata ma il nome no, quindi sono rimasti i dati del "
                                 f"fornitore salvato ({', '.join(kept)}): verifica che sia la stessa azienda "
                                 "e che siano ancora giusti.")
-            twin_warning = _received_twin_warning(doc_id, *searched)
+            twin_warning = _received_twin_warning(doc_id, result["type"], *searched)
             if twin_warning:
                 warnings.append(twin_warning)
             if removed:

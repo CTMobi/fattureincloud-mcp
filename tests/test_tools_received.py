@@ -345,6 +345,12 @@ def test_twins_are_searched_with_what_was_stored(server_module):
     assert "ID 50" in result["warning"]
 
 
+def test_twins_are_searched_when_the_read_back_has_no_type(server_module):
+    # senza `type` l'SDK dice "expense", anche per una nota di credito
+    _, api = _update(server_module, _doc(type="passive_credit_note"), _doc(**NUMBER, type=None), **NUMBER)
+    assert api.search.call_args.kwargs["type"] == "passive_credit_note"
+
+
 def test_the_same_number_from_another_supplier_is_not_a_twin(server_module):
     itself, other = _doc(entity=NEW), _doc(id=50, entity={"name": "Gamma"})
     result, _ = _update(server_module, _doc(), itself, twins=[itself, other], **SUPPLIER)

@@ -46,7 +46,7 @@ Verificati sulla versione in `uv.lock`:
 
 | File | Cosa cambia |
 | --- | --- |
-| `server.py` | helper, un tool nuovo, sei tool modificati, due descrizioni |
+| `server.py` | helper, un tool nuovo, sei tool modificati, tre descrizioni |
 | `tests/test_tools_self_invoices.py` | nuovo: tutti i test di questo piano |
 | `manifest.json`, `README.md`, `CHANGELOG.md` | in ogni task che tocca un tool |
 | spec del 2026-12-23 | esiti del passo 0 |
@@ -318,7 +318,7 @@ def test_a_missing_reason_is_not_a_failed_read(server_module, reason):
 
 ### Task 4: letture e rifiuti sulle autofatture
 
-**Files:** Modify `server.py` — `_NOT_RECEIVABLE_TYPES` (245), `list_invoices` (~803 e ~1211), `get_invoice` (~1263), `update_document` (~973 e ~1564), `set_payment` (~1125 e ~2191), descrizioni di `delete_invoice` (~1018) e `create_received_document` (~1175); `manifest.json`, `README.md`, `CHANGELOG.md`; Test `tests/test_tools_self_invoices.py`
+**Files:** Modify `server.py` — `_NOT_RECEIVABLE_TYPES` (245), `list_invoices` (~803 e ~1211), `get_invoice` (~1263), `update_document` (~973 e ~1564), `set_payment` (~1125 e ~2191), descrizioni di `delete_invoice` (~1018), `list_received_documents` (~1070) e `create_received_document` (~1175); `manifest.json`, `README.md`, `CHANGELOG.md`; Test `tests/test_tools_self_invoices.py`
 
 - [ ] **Step 1: Scrivere i test**
 
@@ -361,7 +361,7 @@ def test_a_self_invoice_is_not_rewritten(server_module, name, arguments, doc):
 
 - [ ] **Step 2: Eseguirli.** Atteso: falliscono tutti, tranne quello sui campi assenti.
 
-- [ ] **Step 3: Implementare.** I rifiuti stanno subito dopo la lettura del documento. Quello di `update_document` dice di eliminare la bozza con `delete_invoice` e ricrearla. `get_invoice` serializza con `default=str`. Descrizioni: `list_invoices` elenca `self_supplier_invoice` tra i tipi e lo mette tra quelli con `payment_status` null; `create_received_document` dice che `self_invoice` non genera un TD17 e rimanda a `create_self_invoice`; `delete_invoice` cita le autofatture.
+- [ ] **Step 3: Implementare.** I rifiuti stanno subito dopo la lettura del documento. Quello di `update_document` dice di eliminare la bozza con `delete_invoice` e ricrearla. `get_invoice` serializza con `default=str`. Descrizioni: `list_invoices` elenca `self_supplier_invoice` tra i tipi e lo mette tra quelli con `payment_status` null; `list_received_documents`, che usa lo stesso `_payment_summary`, dice lo stesso di `self_invoice` accanto al DDT passivo, e la sezione Listings del README lo dice di entrambi; `create_received_document` dice che `self_invoice` non genera un TD17 e rimanda a `create_self_invoice`; `delete_invoice` cita le autofatture.
 
 - [ ] **Step 4: Aggiornare manifest, README e CHANGELOG** (`- FIX:` per i riepiloghi, `- CHANGE:` per i rifiuti, `- NEW:` per i campi letti), rieseguire i test più `tests/test_tools_payments.py` (tutti verdi) e **commit** — `feat: riconosce le autofatture in letture e pagamenti (#20)`
 

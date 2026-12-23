@@ -1,10 +1,11 @@
 ---
-# CLAUDE.md is guidance for Claude Code, written to Anthropic's memory best
+# CLAUDE.md and .claude/ are guidance for Claude Code, written to Anthropic's memory best
 # practices; AgentLinter's rules (persona, escape hatches) conflict with them.
 # With this file present, path exclusions set in the Codacy UI no longer apply:
 # list every exclusion here.
 exclude_paths:
   - "CLAUDE.md"
+  - ".claude/**"
 # uv.lock is generated: its length is not a complexity issue. Only Lizard skips
 # it, so the dependency scanners still read it.
 engines:

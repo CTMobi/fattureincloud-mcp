@@ -1,6 +1,6 @@
 # Allegare la fattura originale ai documenti ricevuti
 
-Design breve per la issue 28. Da approvare. Basato su `main-ctmobi` a `6b8b492`; la parte su
+Design breve per la issue 28. Approvato il 2026-12-23. Basato su `main-ctmobi` a `6b8b492`; la parte su
 `update_received_document` segue il design della issue 22.
 
 ## Perché

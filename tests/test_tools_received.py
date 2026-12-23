@@ -9,6 +9,7 @@ import pytest
 from unittest.mock import MagicMock, patch
 
 from fattureincloud_python_sdk.exceptions import ApiException
+from fattureincloud_python_sdk.models.modify_received_document_request import ModifyReceivedDocumentRequest
 from fattureincloud_python_sdk.models.received_document import ReceivedDocument
 
 
@@ -28,6 +29,7 @@ ACME = {"id": 7, "name": "Acme SRL", "vat_number": "IT00000000001",
 NO_VAT = {"id": 7, "name": "Acme SRL", "address_city": "Milano"}
 NO_NAME = {"id": 7, "vat_number": "IT1"}
 NEW = {"name": "Beta Ltd", "vat_number": "IE0000002X"}
+UNLINKED = {**NEW, "id": 0}  # FIC tiene l'id salvato se il PUT non lo porta: 0 lo toglie
 RATE = {"id": 3, "amount": 610.0, "due_date": "2026-02-10", "status": "paid",
         "paid_date": "2026-01-12", "payment_account": {"id": 110, "type": "bank"}}
 
@@ -70,19 +72,20 @@ def test_same_supplier(server_module, a, b, same):
     (ACME, None, None, ACME),
     (ACME, "Beta Ltd", "00000000001", {**ACME, "name": "Beta Ltd", "vat_number": "00000000001"}),
     (ACME, "ACME S.r.l.", "IT00000000002", {**ACME, "name": "ACME S.r.l.", "vat_number": "IT00000000002"}),
-    (ACME, "Beta Ltd", "IE0000002X", NEW),
+    (ACME, "Beta Ltd", "IE0000002X", UNLINKED),
+    ({k: v for k, v in ACME.items() if k != "id"}, "Beta Ltd", "IE0000002X", NEW),
     (ACME, None, "IT00000000002", "supplier_name"),
     (ACME, "Acme S.r.l.", None, {**ACME, "name": "Acme S.r.l."}),
     (ACME, "Beta Ltd", None, "supplier_vat_number"),
     # nome senza partita IVA, anche con un segnaposto al suo posto
     (NO_VAT, "Acme S.r.l.", None, {**NO_VAT, "name": "Acme S.r.l."}),
     (NO_VAT, None, "IT00000000001", {**NO_VAT, "vat_number": "IT00000000001"}),
-    (NO_VAT, "Beta Ltd", None, {"name": "Beta Ltd"}),
-    (NO_VAT, "Beta Ltd", "IE0000002X", NEW),
-    ({**NO_VAT, "vat_number": "-"}, "Beta Ltd", None, {"name": "Beta Ltd"}),
+    (NO_VAT, "Beta Ltd", None, {"name": "Beta Ltd", "id": 0}),
+    (NO_VAT, "Beta Ltd", "IE0000002X", UNLINKED),
+    ({**NO_VAT, "vat_number": "-"}, "Beta Ltd", None, {"name": "Beta Ltd", "id": 0}),
     # partita IVA senza nome
     (NO_NAME, "Beta Ltd", None, "supplier_vat_number"),
-    (NO_NAME, "Beta Ltd", "IE0000002X", NEW),
+    (NO_NAME, "Beta Ltd", "IE0000002X", UNLINKED),
     (NO_NAME, "Acme", "IT1", {**NO_NAME, "name": "Acme"}),
     (NO_NAME, None, "IT2", "supplier_name"),
     # nessun fornitore
@@ -151,7 +154,10 @@ def test_changes_report_what_was_stored_not_what_was_sent(server_module):
 
 def test_new_supplier_does_not_inherit_the_old_one(server_module):
     result, api = _update(server_module, _doc(), _doc(entity=NEW), **SUPPLIER)
-    assert _sent(api)["entity"] == NEW
+    assert _sent(api)["entity"] == UNLINKED
+    # l'SDK toglie i None: lo zero deve arrivare fino al corpo della richiesta
+    body = api.put.call_args.kwargs["modify_received_document_request"]
+    assert ModifyReceivedDocumentRequest.from_dict(body).to_dict()["data"]["entity"]["id"] == 0
     assert "invoice_number" not in _sent(api) and "items_list" not in _sent(api)
     assert result["changes"] == {
         "supplier_name": {"old": "Acme SRL", "new": "Beta Ltd"},
@@ -237,7 +243,7 @@ def test_update_received_document_is_annotated(server_module):
     ({"supplier_name": "Acme S.r.l."}, {"entity": {**ACME, "name": "ACME S.R.L."}}, "supplier_name"),
     (SUPPLIER, {"entity": {**ACME, **NEW}}, "address_city, id, tax_code"),  # fornitori fusi
     # dati che nessuno ha inviato, per esempio un collegamento all'anagrafica
-    (SUPPLIER, {"entity": {**NEW, "id": 55, "country": "Irlanda"}}, "entity.country, entity.id"),
+    (SUPPLIER, {"entity": {**NEW, "id": 55, "address_city": "Dublino"}}, "entity.address_city, entity.id"),
     (NUMBER, {**NUMBER, "entity": NO_VAT}, "supplier_vat_number"),
     (NUMBER, {**NUMBER, "entity": {**ACME, "id": None}}, "id"),
     (NUMBER, {**NUMBER, "items_list": []}, "items_list"),
@@ -285,6 +291,21 @@ def test_a_placeholder_vat_number_is_not_reported(server_module, after):
     result, _ = _update(server_module, before, _doc(entity=after), supplier_name="Beta Ltd")
     assert result["removed_supplier_fields"] == ["address_city", "id"]
     assert "warning" not in result
+
+
+@pytest.mark.parametrize("old_country", ["Irlanda", "Italia", None])
+def test_a_country_nobody_sent_is_reported_on_its_own(server_module, old_country):
+    """Se il PUT non porta il paese, FIC mette "Italia": non è un dato del vecchio fornitore."""
+    before = _doc(entity={**ACME, "country": old_country})
+    result, _ = _update(server_module, before, _doc(entity={**NEW, "country": "Italia"}), **SUPPLIER)
+    assert "paese" in result["warning"] and "Italia" in result["warning"]
+    assert "rimasti" not in result["warning"] and "senza che fosse richiesto" not in result["warning"]
+
+
+def test_a_country_that_was_sent_and_changed_is_a_difference(server_module):
+    after = _doc(**NUMBER, entity={**ACME, "country": "Italia"})
+    result, _ = _update(server_module, _doc(entity={**ACME, "country": "Irlanda"}), after, **NUMBER)
+    assert "entity.country" in result["warning"]
 
 
 def test_a_twin_is_reported_even_when_only_the_supplier_changes(server_module):

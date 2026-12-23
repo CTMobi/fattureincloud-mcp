@@ -12,6 +12,8 @@ All of these were hit in practice. When behaviour is unclear, check the official
 ## Writing documents
 
 - A PUT replaces arrays wholesale. Send the **whole** `payments_list` / `items_list` with only the intended entries changed, or the others are lost.
+- On received documents a PUT without `items_list` leaves the lines as they are (seen live on 2026-12-23).
+- In the same PUT `entity` is replaced, except for two fields: a missing `entity.id` keeps the old registry link (send `0` to remove it, the SDK drops `None`), and a missing `entity.country` becomes `Italia`.
 - SDK request models default `type` and `show_totals`. Echo the document's own values in every modify body, or a credit note becomes an invoice.
 - Rebuild paths must echo lines, `payment_terms.type`, `payment_method` and `ei_data` as stored. Rebuilding from a few fields silently drops data.
   - `update_document` modifies the stored document: when the lines are untouched it echoes them with their `id`, and it leaves the stored amount modifiers out of the PUT.

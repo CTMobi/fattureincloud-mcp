@@ -95,7 +95,8 @@ azienda. Se cambia solo il numero, `entity` si rimanda com'è salvata.
 
 Il caso tipico, dall'estratto conto alla fattura, è un nome diverso su un documento senza
 partita IVA. Quando il fornitore è un altro, `id`, indirizzo, codice fiscale e il resto non
-passano al nuovo, e la risposta elenca i campi rimossi.
+passano al nuovo, e la risposta elenca i campi rimossi. Se sul documento c'era un `id`, si manda
+`id: 0`: senza, FIC conserva il collegamento al vecchio fornitore (vedi l'esito della prova vera).
 
 ### Tipo `self_invoice`
 
@@ -119,6 +120,7 @@ Il `warning` raccoglie:
 - ogni altro campo diverso da prima: tipo, importi, data, descrizione, categoria, centro di
   costo, righe, rate (senza contare gli `id` delle rate e `updated_at`);
 - allegato presente prima e assente dopo;
+- il paese, se la richiesta non lo portava: FIC mette "Italia", sbagliato per un fornitore estero;
 - un altro ricevuto dello stesso tipo con stesso numero e stesso fornitore, con id e data:
   può essere una doppia registrazione. La ricerca parte dopo ogni scrittura, anche se cambia
   solo il fornitore, purché il documento abbia un numero. Si cerca con
@@ -144,9 +146,10 @@ inviato, senza `new`.
 - **Anagrafica.** Un'`entity` senza `id` resta sul documento e non entra in anagrafica
   ([discussione 64](https://github.com/fattureincloud/api/discussions/64)); l'`id` serve solo
   a collegare i due ([discussione 178](https://github.com/fattureincloud/api/discussions/178)).
-  Che un'`entity` con `id` e dati diversi non modifichi l'anagrafica è un'ipotesi.
-- **`entity` sostituita o fusa.** Non è documentato. L'SDK toglie i valori nulli, quindi non
-  si può chiedere di azzerare `id`. Se FIC fondesse i due fornitori, la rilettura lo mostra.
+  Un'`entity` con `id` e una partita IVA in più non ha modificato la scheda in anagrafica
+  (prova vera).
+- **`entity` sostituita o fusa.** Non è documentato. Nella prova vera è stata sostituita, tranne
+  `id`, che resta se non si invia. L'SDK toglie i valori nulli, ma `id: 0` passa e lo azzera.
 
 ## Lettura preliminare, prima del codice
 
@@ -184,6 +187,19 @@ Una scrittura alla volta, ognuna confermata dall'utente, su documenti che scegli
 
 L'esito va nella issue 8 e nel README, senza dati dei documenti. Se le righe si perdono o i
 fornitori si fondono, il design si rivede prima del merge.
+
+**Esito (2026-12-23).** Fatta su spese e fornitori finti, creati e cancellati ogni volta, invece
+che su documenti veri: le spese adatte avevano già il fornitore giusto.
+
+1. Solo il numero: riga e rata identiche, nessun `warning`.
+2. Un altro fornitore: nome e partita IVA nuovi, indirizzo sparito. Riga, rata pagata con conto e
+   allegato identici. Due sorprese: `id` è rimasto quello vecchio, e il paese è diventato "Italia".
+   L'`id` conta: la bozza TD17 cerca il fornitore da lì. Provati `id: 0` e `id: null`: lo tolgono
+   entrambi. Si usa `0`, perché `null` non passa dall'SDK.
+3. La partita IVA mancante: `id` e indirizzo conservati, scheda in anagrafica invariata.
+
+Non provati: codice fiscale del vecchio fornitore, più righe, più rate. Il tool corretto non è
+stato rilanciato: la prova di `id: 0` ha inviato lo stesso `entity`.
 
 ## Test (solo mock)
 

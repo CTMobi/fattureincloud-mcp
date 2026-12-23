@@ -395,6 +395,9 @@ def _corrected_supplier(stored, name, vat_number):
         return {**stored, **passed}, [], None
     removed = sorted(k for k, v in stored.items()
                      if k not in passed and k not in _NOT_SUPPLIER_DATA and _text_key(v))
+    if "id" in removed:
+        # left out, FIC keeps the link to the old supplier; the SDK drops a None
+        passed["id"] = 0
     return passed, removed, None
 
 
@@ -442,14 +445,19 @@ def _received_update_warnings(before, after, entity, wanted, removed):
         if not saved:
             not_saved.append(field)
 
-    leftover = [k for k in removed if new_entity.get(k) == old_entity.get(k)]
+    # FIC fills in "Italia" when no country is sent: neither the old supplier's
+    # data nor an unexplained change, but wrong for a foreign one
+    country = None if _text_key(entity.get("country")) else new_entity.get("country")
+    explained = {"country"} if country else set()
+
+    leftover = [k for k in removed if k not in explained and new_entity.get(k) == old_entity.get(k)]
 
     changed = [f for f in ("supplier_name", "supplier_vat_number")
                if f not in wanted and supplier_differs(old_values[f], new_values[f])]
     # both sides: data nobody sent may show up, such as a link to the registry
     others = (entity.keys() | new_entity.keys()) - _NOT_SUPPLIER_DATA - {"name", "vat_number"}
     changed += [f"entity.{k}" for k in sorted(others - set(leftover))
-                if supplier_differs(entity.get(k), new_entity.get(k))]
+                if k not in explained and supplier_differs(entity.get(k), new_entity.get(k))]
     elsewhere = {"entity", "payments_list", "updated_at", "attachment_token"} | wanted.keys()
     changed += [k for k in sorted((old.keys() | new.keys()) - elsewhere)
                 if differ(old.get(k), new.get(k))]
@@ -470,6 +478,9 @@ def _received_update_warnings(before, after, entity, wanted, removed):
         warnings.append("Il documento aveva un allegato e ora non ce l'ha più.")
     if warnings:
         warnings.append("Verifica il documento dal pannello FattureInCloud.")
+    if country:
+        warnings.append(f"Il paese del fornitore non era nella richiesta e sul documento risulta "
+                        f"{country}: se è sbagliato, correggilo dal pannello FattureInCloud.")
     return warnings
 
 
@@ -1876,7 +1887,7 @@ async def list_tools():
                 "già registrato, senza toccare importi, righe e rate. Rifiuta i documenti arrivati "
                 "dallo SDI e quelli bloccati. Quando cambia il nome passare anche la partita IVA, "
                 "uguale o nuova: dice se il fornitore è un altro, e in quel caso id, indirizzo e altri "
-                "dati del vecchio si perdono. Se la risposta riporta un warning, riferirlo all'utente. "
+                "dati del vecchio si perdono e FattureInCloud mette Italia come paese. Se la risposta riporta un warning, riferirlo all'utente. "
                 "IMPORTANTE: Chiedere sempre conferma all'utente prima di eseguire."
             ),
             inputSchema={

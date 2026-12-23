@@ -1,6 +1,6 @@
 # `update_received_document`: correggere numero e fornitore di un ricevuto
 
-Design breve per la issue 22. In attesa di approvazione. Basato su `main-ctmobi` a `63b40aa`.
+Design breve per la issue 22. Approvato il 2026-12-23. Basato su `main-ctmobi` a `63b40aa`.
 
 ## Perché
 

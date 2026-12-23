@@ -43,6 +43,7 @@ docs/
 .mcpbignore
 .codacy.yml
 CLAUDE.md
+CLAUDE.local.md
 AUDIT_REPORT.md
 requirements.txt
 

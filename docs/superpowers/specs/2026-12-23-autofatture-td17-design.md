@@ -353,6 +353,9 @@ nome file, eventuale errore di importazione. Comprende le fatture passive normal
   piccolo, confrontata campo per campo con un'autofattura del pannello. Poi un invio, e
   si attende l'esito SDI. Alla prima nota di credito estera si ripete il confronto con
   l'autofattura negativa. Ogni scrittura la conferma l'utente.
+- La prova della bozza si fa prima del merge, perché può cambiare `send_to_sdi`. Gira dal
+  checkout, nel terminale di chi ha il token: il connettore FattureInCloud di una sessione
+  esegue la release installata, non la modifica.
 - Prova dal vivo su una spesa saldata con un credito: registrata con `paid_date` e senza
   conto, deve risultare pagata. Il codice lo permette già, come FIC la tratti non è
   verificato. Se la rifiuta o la lascia aperta, si rivede il vincolo della spesa.
@@ -362,4 +365,4 @@ nome file, eventuale errore di importazione. Comprende le fatture passive normal
 Nomi degli helper, testo dei messaggi, struttura dei test, come leggere l'XML con la
 libreria standard, forma esatta dell'errore 422 della verifica (la spec e la guida la
 descrivono in modo diverso: va accettata in entrambe). Ogni PR segue la checklist di
-`CLAUDE.md` per i tool e porta il bump `minor`.
+`.claude/rules/tools.md` e porta il bump `minor`.

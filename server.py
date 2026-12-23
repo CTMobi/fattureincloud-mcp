@@ -243,9 +243,12 @@ def _payment_status(p):
 
 # Documents whose installments are not a receivable or a payable: a quote, an
 # order or a delivery note is not collected, and a proforma becomes an invoice.
+# A self-invoice, issued or registered, integrates a supplier invoice that is
+# paid on its own document.
 _NOT_RECEIVABLE_TYPES = {
     "proforma", "quote", "order", "delivery_note", "work_report",
     "supplier_order", "passive_delivery_note",
+    "self_supplier_invoice", "self_invoice",
 }
 
 
@@ -253,9 +256,9 @@ def _payment_summary(doc):
     """Payment state of one listed document: payment_status, due_date of the
     first open installment, outstanding amount. A reversed installment counts
     as open, as in get_situation; amounts are magnitudes because credit notes
-    may store them negative. A proforma (or quote, order, delivery note) is
-    not a receivable, and a document without installments has nothing to
-    report: both give nulls."""
+    may store them negative. A proforma (or quote, order, delivery note,
+    self-invoice) is not a receivable, and a document without installments has
+    nothing to report: both give nulls."""
     payments = doc.get("payments_list") or []
     if not payments or _enum_value(doc.get("type")) in _NOT_RECEIVABLE_TYPES:
         return {"payment_status": None, "due_date": None, "outstanding": None}
@@ -905,14 +908,14 @@ async def list_tools():
     return [
         Tool(
             name="list_invoices",
-            description="Lista documenti emessi. Ritorna {count, page, pages, truncated, documents}: una pagina di 100 documenti, con truncated=true se ce ne sono altre — in quel caso chiedi la pagina successiva con page. Ogni documento riporta payment_status (paid / not_paid / partially_paid; null se il documento non ha rate o non è un credito: proforma, preventivo, ordine, DDT), due_date (prima scadenza aperta) e outstanding: importo ancora da incassare/pagare, sempre positivo e calcolato sulle rate (le stornate contano come aperte). Non sottrarlo da total: total ha il segno del documento (negativo sulle note di credito). Parametri: year (int), month (int opzionale), query (str opzionale), type (str opzionale: invoice, credit_note, proforma — default: invoice), page (int opzionale)",
+            description="Lista documenti emessi. Ritorna {count, page, pages, truncated, documents}: una pagina di 100 documenti, con truncated=true se ce ne sono altre — in quel caso chiedi la pagina successiva con page. Ogni documento riporta payment_status (paid / not_paid / partially_paid; null se il documento non ha rate o non è un credito: proforma, preventivo, ordine, DDT, autofattura), due_date (prima scadenza aperta) e outstanding: importo ancora da incassare/pagare, sempre positivo e calcolato sulle rate (le stornate contano come aperte). Non sottrarlo da total: total ha il segno del documento (negativo sulle note di credito). Parametri: year (int), month (int opzionale), query (str opzionale), type (str opzionale: invoice, credit_note, proforma, self_supplier_invoice = autofatture emesse — default: invoice), page (int opzionale)",
             inputSchema={
                 "type": "object",
                 "properties": {
                     "year": {"type": "integer", "description": "Anno (es. 2024)"},
                     "month": {"type": "integer", "description": "Mese 1-12 (opzionale)"},
                     "query": {"type": "string", "description": "Filtro testuale (opzionale, applicato alla pagina richiesta)"},
-                    "type": {"type": "string", "description": "Tipo documento: invoice (default), credit_note, proforma"},
+                    "type": {"type": "string", "description": "Tipo documento: invoice (default), credit_note, proforma, self_supplier_invoice (autofatture emesse, es. TD17)"},
                     "page": {"type": "integer", "description": "Pagina dei risultati (default 1, 100 documenti per pagina — vedi truncated nella risposta)"}
                 },
                 "required": ["year"]
@@ -921,7 +924,7 @@ async def list_tools():
         ),
         Tool(
             name="get_invoice",
-            description="Dettaglio documento per ID (fattura, NDC, proforma)",
+            description="Dettaglio documento per ID (fattura, NDC, proforma, autofattura). Riporta anche serie (numeration) e dati della fattura elettronica (ei_data, ei_raw), quando ci sono: su un'autofattura ei_raw contiene il codice TD e la fattura originale del fornitore.",
             inputSchema={
                 "type": "object",
                 "properties": {
@@ -1075,7 +1078,7 @@ async def list_tools():
         ),
         Tool(
             name="update_document",
-            description="Modifica parziale di un documento BOZZA (fattura, NDC, proforma). Passa solo i campi da aggiornare. Funziona solo su documenti non ancora inviati allo SDI. Rifiuta le modifiche che riscriverebbero lo scadenzario: se il documento ha un pagamento registrato su rata singola di cui cambierebbe il totale, azzerare prima il pagamento con set_payment; se ha più rate, il piano va modificato dal pannello FattureInCloud. IMPORTANTE: Chiedere sempre conferma all'utente prima di eseguire.",
+            description="Modifica parziale di un documento BOZZA (fattura, NDC, proforma; non le autofatture, che si eliminano e si ricreano). Passa solo i campi da aggiornare. Funziona solo su documenti non ancora inviati allo SDI. Rifiuta le modifiche che riscriverebbero lo scadenzario: se il documento ha un pagamento registrato su rata singola di cui cambierebbe il totale, azzerare prima il pagamento con set_payment; se ha più rate, il piano va modificato dal pannello FattureInCloud. IMPORTANTE: Chiedere sempre conferma all'utente prima di eseguire.",
             inputSchema={
                 "type": "object",
                 "properties": {
@@ -1120,7 +1123,7 @@ async def list_tools():
         ),
         Tool(
             name="delete_invoice",
-            description="Elimina un documento BOZZA (fattura, NDC, proforma). ATTENZIONE: Azione irreversibile! Chiedere SEMPRE conferma esplicita all'utente.",
+            description="Elimina un documento BOZZA (fattura, NDC, proforma, autofattura). ATTENZIONE: Azione irreversibile! Chiedere SEMPRE conferma esplicita all'utente.",
             inputSchema={
                 "type": "object",
                 "properties": {
@@ -1171,7 +1174,7 @@ async def list_tools():
         ),
         Tool(
             name="list_received_documents",
-            description="Lista fatture PASSIVE (ricevute dai fornitori). Ritorna {count, page, pages, truncated, documents}: una pagina di 100 documenti, con truncated=true se ce ne sono altre — in quel caso chiedi la pagina successiva con page. Ogni documento riporta payment_status (paid / not_paid / partially_paid; null se il documento non ha rate o è un DDT passivo, che non è un debito), due_date (prima scadenza aperta) e outstanding: importo ancora da incassare/pagare, sempre positivo e calcolato sulle rate (le stornate contano come aperte). Non sottrarlo da total: total ha il segno del documento e, sui documenti passivi, è il lordo, mentre le rate sono al netto della ritenuta d'acconto. Parametri: year, month (opzionale), type (opzionale: expense, passive_credit_note, passive_delivery_note, self_invoice), page (int opzionale)",
+            description="Lista fatture PASSIVE (ricevute dai fornitori). Ritorna {count, page, pages, truncated, documents}: una pagina di 100 documenti, con truncated=true se ce ne sono altre — in quel caso chiedi la pagina successiva con page. Ogni documento riporta payment_status (paid / not_paid / partially_paid; null se il documento non ha rate o non è un debito: DDT passivo, autofattura), due_date (prima scadenza aperta) e outstanding: importo ancora da incassare/pagare, sempre positivo e calcolato sulle rate (le stornate contano come aperte). Non sottrarlo da total: total ha il segno del documento e, sui documenti passivi, è il lordo, mentre le rate sono al netto della ritenuta d'acconto. Parametri: year, month (opzionale), type (opzionale: expense, passive_credit_note, passive_delivery_note, self_invoice), page (int opzionale)",
             inputSchema={
                 "type": "object",
                 "properties": {
@@ -1230,6 +1233,7 @@ async def list_tools():
             description=(
                 "Registra un incasso (documento emesso) o un pagamento (documento ricevuto) "
                 "sulle scadenze del documento. Funziona anche su fatture già inviate allo SDI. "
+                "Rifiuta le autofatture: si paga la spesa originale del fornitore. "
                 "Se il documento ha più rate serve payment_index: l'indice della rata, oppure "
                 "\"all\" per saldarle tutte. IMPORTANTE: Chiedere sempre conferma all'utente prima di eseguire."
             ),
@@ -1277,7 +1281,7 @@ async def list_tools():
         ),
         Tool(
             name="create_received_document",
-            description="Crea documento passivo (fattura ricevuta, NDC ricevuta, DDT, autofattura) registrando una spesa. IMPORTANTE: Chiedere conferma all'utente prima di eseguire.",
+            description="Crea documento passivo (fattura ricevuta, NDC ricevuta, DDT, autofattura) registrando una spesa. type self_invoice registra solo la copia ricevuta: per emettere un TD17 usa create_self_invoice. IMPORTANTE: Chiedere conferma all'utente prima di eseguire.",
             inputSchema={
                 "type": "object",
                 "properties": {
@@ -1347,6 +1351,8 @@ async def call_tool(name: str, arguments: dict) -> list[TextContent]:
                     "description": d.get("visible_subject"),
                     **_payment_summary(d),
                 }
+                if d.get("numeration"):
+                    inv["numeration"] = d["numeration"]
                 if d.get("rc_center"):
                     inv["revenue_center"] = d["rc_center"]
                 if query:
@@ -1406,9 +1412,16 @@ async def call_tool(name: str, arguments: dict) -> list[TextContent]:
                 "payments": payments,
                 "ei_status": d.get("ei_status"),
             }
+            ei_data = {k: v for k, v in (d.get("ei_data") or {}).items() if v is not None}
+            for key, value in (("numeration", d.get("numeration")), ("ei_data", ei_data),
+                               ("ei_raw", d.get("ei_raw"))):
+                if value:
+                    result[key] = value
             if d.get("rc_center"):
                 result["revenue_center"] = d["rc_center"]
-            return [TextContent(type="text", text=json.dumps(result, indent=2, ensure_ascii=False))]
+            # default=str: the SDK parses the dates inside ei_data
+            return [TextContent(type="text", text=json.dumps(
+                result, indent=2, ensure_ascii=False, default=str))]
 
         elif name == "get_pdf_url":
             doc_id = arguments["document_id"]
@@ -1681,6 +1694,9 @@ async def call_tool(name: str, arguments: dict) -> list[TextContent]:
                 }, ensure_ascii=False))]
 
             doc_type = _enum_value(orig.get("type")) or "invoice"
+            if doc_type == "self_supplier_invoice":
+                return _error("Un'autofattura non si modifica da qui: elimina la bozza con "
+                              "delete_invoice e ricreala, oppure correggila dal pannello.")
             is_credit_note = (doc_type == "credit_note")
 
             invoice_date, date_error = _iso_date(
@@ -2355,6 +2371,9 @@ async def call_tool(name: str, arguments: dict) -> list[TextContent]:
                     company_id=COMPANY_ID, document_id=doc_id, fieldset="detailed"
                 )
             d = response.data.to_dict()
+            if _enum_value(d.get("type")) in ("self_supplier_invoice", "self_invoice"):
+                return _error("Un'autofattura non si incassa e non si paga: registra il pagamento "
+                              "sulla spesa originale del fornitore.")
 
             payments = [_payment_entry(p) for p in (d.get("payments_list") or [])]
             nota_importo = None

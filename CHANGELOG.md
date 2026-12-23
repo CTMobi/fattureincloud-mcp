@@ -3,9 +3,12 @@
 ## Unreleased
 
 - NEW: `get_invoice_status` reports `rejection_reason` (`code`, `reason`, `solution`, `date`) for a document in status `discarded`, `rejected` or `error`. It is `null` when FattureInCloud has none; when the reason cannot be read a `warning` says so and the status is still reported.
+- NEW: `list_invoices` and `get_invoice` report `numeration`, and `get_invoice` also `ei_data` and `ei_raw`, when the document has them. On a self-invoice `ei_raw` holds the TD code and the supplier's original invoice.
+- CHANGE: `update_document` and `set_payment` refuse a self-invoice. The first rebuilds the document and could lose its e-invoice attributes, the second would settle a document that is not a debt: the payment belongs to the supplier's original expense.
 - CHANGE: `send_to_sdi` verifies the e-invoice XML before sending, for every document. An invalid XML is refused with its errors in `xml_errors`; when the check gives no answer nothing is sent, so an outage of the check stops every invoice until it is retried. On a self-invoice it also reads the XML and refuses a TD01, a code or an original invoice different from the stored ones, and a TD17 that names no original invoice.
 - FIX: `send_to_sdi` resends a document in status `discarded` or `error`. It refused both as already sent, although the spec describes them as to be sent again.
 - FIX: `get_invoice_status` describes all fourteen SDI statuses of the spec. Eight of them, `discarded` included, came back as the bare code, and `sent` promised an SDI answer that may never come.
+- FIX: `list_invoices` and `list_received_documents` report `null` in `payment_status`, `due_date` and `outstanding` for a self-invoice. Its `reversed` installment read as an open receivable or payable.
 
 ## v2.3.0
 

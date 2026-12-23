@@ -245,3 +245,60 @@ def test_a_missing_reason_is_not_a_failed_read(server_module, reason):
     assert payload["rejection_reason"] is None and "warning" not in payload
 
 
+
+
+def _call(server, name, arguments, doc):
+    """Chiama un tool che legge `doc`. Restituisce la risposta e il mock di entrambe le modifiche."""
+    client = MagicMock(data=_sdk_obj({"id": 7, "name": "Example Cloud Ltd"}))
+    with patch.object(server.issued_api, "get_issued_document", return_value=_doc_response(doc)), \
+         patch.object(server.received_api, "get_received_document", return_value=_doc_response(doc)), \
+         patch.object(server.clients_api, "get_client", return_value=client), \
+         patch.object(server.issued_api, "modify_issued_document") as modify, \
+         patch.object(server.received_api, "modify_received_document", new=modify):
+        out = _run(server.call_tool(name, arguments))
+    return json.loads(out[0].text), modify
+
+
+@pytest.mark.parametrize("doc_type", ["self_supplier_invoice", "self_invoice"])
+def test_a_self_invoice_is_neither_collected_nor_paid(server_module, doc_type):
+    doc = {"type": doc_type, "payments_list": [
+        {"amount": 122.0, "due_date": "2026-03-20", "status": "reversed"}]}
+    assert server_module._payment_summary(doc) == \
+        {"payment_status": None, "due_date": None, "outstanding": None}
+
+
+def test_get_invoice_reports_the_e_invoice_fields(server_module):
+    doc = _self_doc(ei_data={"payment_method": "MP05", "invoice_date": "2026-03-05"})
+    payload, _ = _call(server_module, "get_invoice", {"document_id": 42}, doc)
+    assert payload["numeration"] == "Autofattura"
+    assert payload["ei_data"]["invoice_date"] == "2026-03-05"  # date, non str, nell'SDK
+    assert payload["ei_raw"] == _raw()
+
+
+def test_get_invoice_omits_them_when_absent(server_module):
+    doc = _self_doc(numeration=None, ei_data=None, ei_raw=None)
+    payload, _ = _call(server_module, "get_invoice", {"document_id": 42}, doc)
+    assert not {"numeration", "ei_data", "ei_raw"} & payload.keys()
+
+
+@pytest.mark.parametrize("name,arguments,doc", [
+    ("update_document", {"document_id": 42, "visible_subject": "x"}, _self_doc()),
+    ("set_payment", {"document_id": 42, "document_type": "issued", "status": "paid"}, _self_doc()),
+    ("set_payment", {"document_id": 42, "document_type": "received", "status": "paid"},
+     {"id": 42, "type": "self_invoice", "date": "2026-03-20", "payments_list": [
+         {"amount": 122.0, "due_date": "2026-03-20", "status": "reversed"}]}),
+])
+def test_a_self_invoice_is_not_rewritten(server_module, name, arguments, doc):
+    payload, modify = _call(server_module, name, arguments, doc)
+    assert payload["success"] is False and "autofattura" in payload["error"].lower()
+    modify.assert_not_called()
+
+
+def test_list_invoices_reports_the_numeration(server_module):
+    listing = MagicMock(data=[_sdk_obj(_self_doc())], last_page=1)
+    with patch.object(server_module.issued_api, "list_issued_documents", return_value=listing):
+        out = _run(server_module.call_tool(
+            "list_invoices", {"year": 2026, "type": "self_supplier_invoice"}))
+    document = json.loads(out[0].text)["documents"][0]
+    assert document["numeration"] == "Autofattura"
+    assert document["payment_status"] is None

@@ -16,8 +16,8 @@ MCP server that connects Claude (Desktop, Code, or any MCP client) to **FattureI
 
 | Tool | Description |
 |------|-------------|
-| `list_invoices` | List issued invoices / credit notes / proformas by year / month (one page of 100, see `truncated` and `page`) |
-| `get_invoice` | Full document detail by ID |
+| `list_invoices` | List issued invoices / credit notes / proformas / self-invoices by year / month (one page of 100, see `truncated` and `page`) |
+| `get_invoice` | Full document detail by ID, with `numeration`, `ei_data` and `ei_raw` when present |
 | `get_pdf_url` | PDF URL and web link for a document |
 | `list_clients` | List clients with optional filter |
 | `get_company_info` | Connected company info |
@@ -27,7 +27,7 @@ MCP server that connects Claude (Desktop, Code, or any MCP client) to **FattureI
 | `create_credit_note` | Create a draft credit note (optional `revenue_center`) |
 | `create_proforma` | Create a draft proforma (optional `revenue_center`) |
 | `convert_proforma_to_invoice` | Convert a proforma into a draft electronic invoice (optional `revenue_center`) |
-| `update_document` | Partial update of a draft document (optional `revenue_center`) |
+| `update_document` | Partial update of a draft document (optional `revenue_center`); refuses self-invoices |
 | `duplicate_invoice` | Duplicate an invoice with a new date (optional `revenue_center`) |
 | `delete_invoice` | Delete a draft document |
 | `send_to_sdi` | Send an invoice, credit note or self-invoice to the Italian e-invoice system (SDI), only after its XML passes the check. Also resends a discarded one |
@@ -38,7 +38,7 @@ MCP server that connects Claude (Desktop, Code, or any MCP client) to **FattureI
 | `create_received_document` | Create a passive document / expense (optional `invoice_number`, the supplier's own number; optional `cost_center`; `paid_date` / `payment_account` to register the payment in the same call) |
 | `list_cost_centers` | List configured cost / revenue centers |
 | `list_payment_accounts` | List configured payment accounts (banks, cash, cards) |
-| `set_payment` | Register / clear a payment on an issued or received document |
+| `set_payment` | Register / clear a payment on an issued or received document; refuses self-invoices |
 | `get_situation` | Yearly dashboard: net revenue, collected, outstanding, costs, margin (10 pages per list, see `parziale`) |
 | `check_numeration` | Verify invoice numbering continuity (10 pages, see `parziale` and `continuous: null`) |
 
@@ -128,7 +128,7 @@ Claude will:
 
 `list_invoices` and `list_received_documents` return `{count, page, pages, truncated, documents}`. FattureInCloud caps a listing at 100 documents per request, and unrolling a whole year into a conversation is rarely what you want, so the tools read one page: `truncated: true` means there are more, and `page` asks for the next one. The `query` filter is applied to the page that was read, not to the whole year.
 
-Each document also carries its payment state, read from its installments: `payment_status` (`paid`, `not_paid` or `partially_paid`), `due_date` (the first open installment) and `outstanding` (what is still to be collected or paid). A reversed installment counts as open. `outstanding` is always positive and is computed on the installments, which on supplier documents are net of the withholding tax, while `total` keeps the document's sign and is the gross there: do not subtract one from the other. Proformas, quotes, orders and delivery notes, which are not receivables or payables, and documents without installments report `null`.
+Each document also carries its payment state, read from its installments: `payment_status` (`paid`, `not_paid` or `partially_paid`), `due_date` (the first open installment) and `outstanding` (what is still to be collected or paid). A reversed installment counts as open. `outstanding` is always positive and is computed on the installments, which on supplier documents are net of the withholding tax, while `total` keeps the document's sign and is the gross there: do not subtract one from the other. Proformas, quotes, orders, delivery notes and self-invoices (issued `self_supplier_invoice` and received `self_invoice`), which are not receivables or payables, and documents without installments report `null`.
 
 `get_situation` and `check_numeration` aggregate the whole year instead, and stop at 10 pages per list: past that ceiling the response carries `parziale: true` with a note saying so, and `check_numeration` also returns `continuous: null` — a truncated read verified nothing about the invoices it never fetched, and the numbers missing from it are not gaps in the numbering.
 

@@ -2,7 +2,7 @@
 
 Issue: <https://github.com/CTMobi/fattureincloud-mcp/issues/20>
 
-Stato: in attesa di approvazione.
+Stato: approvato il 2026-12-23 con il merge della PR 21.
 
 I riferimenti `file:riga` sono al commit `4388dd3`.
 

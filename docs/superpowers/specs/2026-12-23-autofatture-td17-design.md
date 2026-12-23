@@ -2,7 +2,7 @@
 
 Issue: <https://github.com/CTMobi/fattureincloud-mcp/issues/20>
 
-Stato: in attesa di approvazione.
+Stato: approvato il 2026-12-23 con il merge della PR 21.
 
 I riferimenti `file:riga` sono al commit `4388dd3`.
 
@@ -252,8 +252,9 @@ In quel caso l'esito della verifica è `null` e `warning` lo spiega.
   `discarded`, `error` e `processing`). `sent` diventa "Inviata allo SDI": le
   autofatture restano in questo stato, "in attesa di risposta" è fuorviante.
 - Con `discarded`, `rejected` ed `error` aggiunge `rejection_reason` (codice, motivo,
-  soluzione, data) da `get_e_invoice_rejection_reason`. Se quella lettura fallisce lo
-  stato si riporta comunque, con un `warning`.
+  soluzione, data) da `get_e_invoice_rejection_reason`. Se FIC non ha un motivo (404) il
+  campo è `null`, senza `warning`: un documento in `error` può non essere mai arrivato allo
+  SDI. Se la lettura fallisce per altro, lo stato si riporta comunque, con un `warning`.
 
 ### Modifiche collegate
 

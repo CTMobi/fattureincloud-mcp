@@ -92,8 +92,11 @@ Letto il 2026-12-23:
 | `entity` di una spesa creata dal server | se porta l'id del fornitore | no |
 | content type dell'XML | se l'SDK sa scaricarlo | `text/xml`: sì |
 
-Resta da vedere se FIC conserva `ei_raw` sulle bozze create via API: lo dice la prova dal
-vivo. Da lì dipendono sia `send_to_sdi` sia il controllo dei duplicati sui TD17 del tool.
+FIC conserva `ei_raw` anche sulle bozze create via API: lo ha mostrato la prova dal vivo del
+2026-12-23, sia nel dettaglio sia nell'elenco. Da lì dipendono `send_to_sdi` e il controllo
+dei duplicati sui TD17 del tool. Nella stessa prova serie, codice, regime, codice
+destinatario, metodo, stato della rata, aliquota e id del fornitore coincidono con quelli
+delle autofatture del pannello.
 
 ## Parte 1 (prima PR): bozza, invio, scarti
 
@@ -246,9 +249,8 @@ In quel caso l'esito della verifica è `null` e `warning` lo spiega.
 - Rifiuta un TD17, TD18, TD19 o TD28 con un cedente italiano nell'XML (`IdPaese` `IT`,
   errore SDI 00473), anche se creato dal pannello.
 - Un'autofattura del pannello con un altro codice e senza `ei_raw` passa: non c'è un valore
-  atteso da confrontare. Il controllo regge solo se FIC conserva `ei_raw` sulle bozze del
-  tool. Lo dice la prova dal vivo; se non lo conserva, `send_to_sdi` accetta solo TD17 su
-  questo tipo e gli altri codici si inviano dal pannello.
+  atteso da confrontare. Sulle bozze del tool il controllo regge, perché FIC conserva
+  `ei_raw` (passo 0).
 
 ### `get_invoice_status` (modificato)
 

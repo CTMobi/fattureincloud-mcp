@@ -74,13 +74,19 @@ riportare all'utente il nome del file quando si chiede la conferma.
 Tutti prima di qualsiasi chiamata a FIC, in quest'ordine:
 
 1. la cartella è impostata ed esiste;
-2. il percorso risolto con `Path.resolve()` resta dentro la cartella risolta: `..` e i collegamenti
-   simbolici non portano fuori;
+2. il percorso resta dentro la cartella: si risolvono entrambi con `Path.resolve()` e si confrontano
+   con `is_relative_to`, non come stringhe, altrimenti `Fatture-old` passerebbe per `Fatture`. `..` e i
+   collegamenti simbolici non portano fuori. Un `~` iniziale si espande prima del confronto;
 3. l'estensione del file risolto è tra quelle dell'API: `.png .jpg .gif .pdf .zip .xls .xlsx .doc
    .docx`, maiuscole comprese;
 4. è un file normale, non vuoto e non oltre 20 MB. Il limite di FIC non è documentato: questo evita
    solo di leggere in memoria un file enorme per errore;
 5. un `.pdf` contiene `%PDF` nei primi 1024 byte, perché alcuni programmi scrivono qualcosa prima.
+
+Il file risolto si apre una volta sola, dopo aver visto che è un file normale: aprire una pipe
+bloccherebbe il server. Si leggono al massimo 20 MB più un byte. Dimensione e contenuto si controllano
+su quei byte, che sono anche quelli inviati, quindi il limite vale anche se il file cresce. Chi potesse
+scambiare un collegamento tra controllo e apertura ha già accesso al disco: quel caso non si copre.
 
 Un percorso fuori dalla cartella riceve sempre lo stesso rifiuto, che il file esista o no. Nessun
 messaggio riporta il percorso della cartella o il testo di un errore di lettura: il dettaglio va su
@@ -98,6 +104,11 @@ dell'allegato presente, caricamento, PUT della issue 22 con in più `attachment_
   l'SDK manda un nome senza estensione, e FIC può rispondere 422 "Extension not valid"
   ([discussione 120](https://github.com/fattureincloud/api/discussions/120), sugli emessi).
 - Caricamento fallito, o risposta senza token: errore che dice che nulla è stato creato o modificato.
+- Caricamento riuscito ma scrittura fallita: errore, senza un secondo tentativo del server. Il file resta
+  su FIC senza un documento, e l'API non offre un modo per toglierlo.
+  - In creazione, un errore 4xx vuol dire che la spesa non è stata creata. Con ogni altro errore (5xx,
+    rete) non si sa: il messaggio dice di cercarla con `list_received_documents` prima di riprovare.
+  - In correzione riprovare non fa danni: se l'allegato era arrivato, il tool lo trova e rifiuta.
 - Ogni scrittura carica il file di nuovo, quindi durata e riuso del token non contano.
 - `attachment_path` conta come modifica: la correzione parte anche se numero e fornitore non cambiano.
 
@@ -105,6 +116,9 @@ dell'allegato presente, caricamento, PUT della issue 22 con in più `attachment_
 
 Rifiuto, salvo `replace_attachment: true`. La sostituzione serve anche a rimediare a un file
 sbagliato. Il vecchio file non si recupera da questo server, e la descrizione lo dice.
+
+Con `replace_attachment: true` su un documento senza allegato, il file si allega e basta: il risultato è
+quello richiesto e non c'è nulla da perdere.
 
 ### Documenti arrivati dallo SDI
 
@@ -120,8 +134,8 @@ Solo quando c'è `attachment_path`:
 - `attachment`: `true` o `false` dalla rilettura, `null` se la rilettura è fallita;
 - `attachment_name`: il nome del file inviato.
 
-`attachment_url` si legge dal modello dell'SDK, perché `to_dict()` lo scarta. È temporaneo e non si
-riporta mai.
+`attachment_url` si legge dal modello dell'SDK, perché `to_dict()` lo scarta (verificato sulla 2.1.5). È
+temporaneo e non si riporta mai.
 
 Dopo la scrittura nulla diventa un fallimento: la risposta resta `success: true` con un `warning`, che si
 aggiunge a quelli già previsti, se:
@@ -129,7 +143,8 @@ aggiunge a quelli già previsti, se:
 - l'allegato manca. Il testo dice di non registrare di nuovo la spesa e di riprovare con
   `update_received_document`;
 - la rilettura è fallita;
-- dopo una sostituzione l'indirizzo dell'allegato è identico a prima: può essere rimasto il vecchio file.
+- il documento aveva già un allegato e dopo la sostituzione l'indirizzo è identico: può essere rimasto il
+  vecchio file.
 
 ## Prova vera, prima del merge
 
@@ -152,13 +167,16 @@ senza dati del documento.
 - Nome semplice, percorso relativo e assoluto dentro la cartella: stesso file.
 - Funzione spenta (valore vuoto, `${user_config...}`, percorso relativo) e cartella inesistente: rifiuto.
 - Rifiuti senza alcuna chiamata a FIC: file mancante, cartella al posto del file, file vuoto, troppo
-  grande, estensione non accettata, finto PDF, `..`, percorso assoluto esterno, collegamento verso
-  l'esterno.
+  grande, estensione non accettata, finto PDF, `..`, percorso assoluto esterno, cartella vicina con lo
+  stesso inizio (`Fatture-old`), collegamento verso l'esterno, collegamento `.pdf` a un `.txt` interno.
+- Cartella configurata che è un collegamento simbolico, e percorso che comincia con `~`: file accettato.
 - Fuori dalla cartella: stesso messaggio per un file che esiste e per uno che non esiste. Nessun messaggio
   contiene il percorso della cartella.
 - Caricamento fallito o senza token: nessuna creazione, nessuna modifica.
+- Caricamento riuscito e scrittura fallita: errore, una sola scrittura tentata. In creazione il messaggio
+  distingue un 4xx da un 5xx o da un errore di rete.
 - Allegato presente: rifiuto senza `replace_attachment`, sostituzione con. `replace_attachment` senza
-  `attachment_path`: rifiuto.
+  `attachment_path`: rifiuto. `replace_attachment` senza un allegato presente: allega, nessun `warning`.
 - `e_invoice` vero o assente: rifiuto anche con `replace_attachment`, senza caricamento.
 - Solo l'allegato, con numero e fornitore invariati: il PUT parte con tipo, fornitore e rate salvati.
 - Allegato assente dopo la scrittura, rilettura fallita, indirizzo identico dopo la sostituzione:

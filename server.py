@@ -408,6 +408,69 @@ def _correctable_values(doc):
         doc.get("invoice_number"), entity.get("name"), entity.get("vat_number"))))
 
 
+def _received_update_warnings(before, after, entity, wanted, removed):
+    """What a corrected received document carries that nobody asked for. FIC does
+    not document whether a PUT merges or replaces, so the document read back is
+    compared with the one read before. `before` and `after` are SDK models:
+    their to_dict() drops the read-only `attachment_url`. `entity` is the one
+    sent, `wanted` the values that had to change, `removed` the dropped fields."""
+    old, new = before.to_dict(), after.to_dict()
+    old_values, new_values = _correctable_values(old), _correctable_values(new)
+    old_entity, new_entity = old.get("entity") or {}, new.get("entity") or {}
+
+    def differ(a, b):
+        # FIC may fill in a zero, a false or an empty list where nothing was
+        return a != b and bool(a or b)
+
+    def supplier_differs(a, b):
+        return differ(a if _text_key(a) else None, b if _text_key(b) else None)
+
+    def installments(doc):
+        # the ids are left out: FIC may number the installments again
+        return [{k: v for k, v in _payment_entry(p).items() if k != "id"}
+                for p in doc.get("payments_list") or []]
+
+    not_saved, vat_untouched = [], False
+    for field, value in wanted.items():
+        stored = new_values[field]
+        if field != "supplier_vat_number":
+            saved = stored == value
+        else:
+            # FIC may store it in its own form, but a lost prefix is a difference
+            saved = _text_key(stored) == _text_key(value)
+            vat_untouched = saved and stored == old_values[field]
+        if not saved:
+            not_saved.append(field)
+
+    leftover = [k for k in removed if new_entity.get(k) == old_entity.get(k)]
+
+    changed = [f for f in ("supplier_name", "supplier_vat_number")
+               if f not in wanted and supplier_differs(old_values[f], new_values[f])]
+    changed += [f"entity.{k}" for k in sorted(entity.keys() - _NOT_SUPPLIER_DATA - {"name", "vat_number"})
+                if supplier_differs(entity[k], new_entity.get(k))]
+    elsewhere = {"entity", "payments_list", "updated_at", "attachment_token"} | wanted.keys()
+    changed += [k for k in sorted((old.keys() | new.keys()) - elsewhere)
+                if differ(old.get(k), new.get(k))]
+    if installments(old) != installments(new):
+        changed.append("payments_list")
+
+    warnings = []
+    if not_saved:
+        warnings.append(f"Non salvati come richiesto: {', '.join(not_saved)}.")
+    if vat_untouched:
+        warnings.append("supplier_vat_number è rimasta com'era: FattureInCloud può aver ignorato "
+                        "la modifica o aver riportato il valore alla sua forma.")
+    if leftover:
+        warnings.append(f"Dati del vecchio fornitore rimasti sul documento: {', '.join(leftover)}.")
+    if changed:
+        warnings.append(f"Cambiati senza che fosse richiesto: {', '.join(changed)}.")
+    if before.attachment_url and not after.attachment_url:
+        warnings.append("Il documento aveva un allegato e ora non ce l'ha più.")
+    if warnings:
+        warnings.append("Verifica il documento dal pannello FattureInCloud.")
+    return warnings
+
+
 def _payment_terms_of(doc):
     """Stored payment terms of a document's first installment."""
     return ((doc.get("payments_list") or [{}])[0] or {}).get("payment_terms") or {}
@@ -3336,6 +3399,8 @@ async def call_tool(name: str, arguments: dict) -> list[TextContent]:
                     company_id=COMPANY_ID, document_id=doc_id, fieldset="detailed"
                 ).data
                 new = _correctable_values(after_doc.to_dict())
+                warnings += _received_update_warnings(
+                    before_doc, after_doc, entity, {f: wanted[f] for f in changed}, removed)
                 result["changes"] = {f: {"old": old[f], "new": new[f]} for f in changed}
             except Exception as e:
                 print(f"[{name}] rilettura fallita dopo la scrittura: {e!r}", file=sys.stderr)

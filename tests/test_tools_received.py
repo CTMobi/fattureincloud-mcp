@@ -214,3 +214,56 @@ def test_update_received_document_is_annotated(server_module):
     assert tool.annotations.destructiveHint and tool.annotations.idempotentHint
     assert not tool.annotations.readOnlyHint
     assert tool.inputSchema["required"] == ["document_id"]
+
+
+@pytest.mark.parametrize("arguments, after, words", [
+    (NUMBER, {}, "invoice_number"),
+    ({"supplier_name": "Acme S.r.l."}, {"entity": {**ACME, "name": "ACME S.R.L."}}, "supplier_name"),
+    (SUPPLIER, {"entity": {**ACME, **NEW}}, "address_city, id, tax_code"),  # fornitori fusi
+    (NUMBER, {**NUMBER, "entity": NO_VAT}, "supplier_vat_number"),
+    (NUMBER, {**NUMBER, "entity": {**ACME, "id": None}}, "id"),
+    (NUMBER, {**NUMBER, "items_list": []}, "items_list"),
+    (NUMBER, {**NUMBER, "amount_net": 600.0}, "amount_net"),
+    (NUMBER, {**NUMBER, "type": "self_invoice"}, "type"),
+    (NUMBER, {**NUMBER, "category": None}, "category"),
+    (NUMBER, {**NUMBER, "payments_list": [{**RATE, "status": "not_paid"}]}, "payments_list"),
+    (NUMBER, {**NUMBER, "attachment_url": None}, "allegato"),
+    # partita IVA: prefisso del paese perso, non salvata, oppure cambiata solo nella forma e rimasta identica
+    ({"supplier_name": "Acme SRL", "supplier_vat_number": "FR00000000001"},
+     {"entity": {**ACME, "vat_number": "00000000001"}}, "supplier_vat_number"),
+    ({"supplier_name": "Acme SRL", "supplier_vat_number": "IT00000000002"}, {}, "Non salvati"),
+    ({"supplier_vat_number": "IT 00000000001"}, {}, "può aver ignorato"),
+])
+def test_unexpected_differences_are_reported(server_module, arguments, after, words):
+    result, _ = _update(server_module, _doc(), _doc(**after), **arguments)
+    assert result["success"] is True and words in result["warning"]
+
+
+@pytest.mark.parametrize("arguments, after", [
+    (NUMBER, NUMBER),
+    # FIC salva la partita IVA in un'altra forma
+    ({"supplier_name": "Acme SRL", "supplier_vat_number": "it 00000000002"},
+     {"entity": {**ACME, "vat_number": "IT00000000002"}}),
+    # partita IVA ripassata uguale insieme a un nome nuovo
+    ({"supplier_name": "Beta", "supplier_vat_number": "IT00000000001"},
+     {"entity": {**ACME, "name": "Beta"}}),
+    # id delle rate e updated_at nuovi, zero o False dove il campo mancava
+    (NUMBER, {**NUMBER, "payments_list": [{**RATE, "id": 8}],
+              "updated_at": "2026-12-23 10:00:00", "amount_withholding_tax": 0, "is_marked": False}),
+])
+def test_expected_differences_are_not_reported(server_module, arguments, after):
+    result, _ = _update(server_module, _doc(), _doc(**after), **arguments)
+    assert result["success"] is True and "warning" not in result
+
+
+def test_a_vat_number_kept_in_its_stored_form_is_not_called_lost(server_module):
+    result, _ = _update(server_module, _doc(), _doc(), supplier_vat_number="IT 00000000001")
+    assert "Non salvati" not in result["warning"]
+
+
+@pytest.mark.parametrize("after", [{"name": "Beta Ltd"}, {"name": "Beta Ltd", "vat_number": "-"}])
+def test_a_placeholder_vat_number_is_not_reported(server_module, after):
+    before = _doc(entity={**NO_VAT, "vat_number": "-"})
+    result, _ = _update(server_module, before, _doc(entity=after), supplier_name="Beta Ltd")
+    assert result["removed_supplier_fields"] == ["address_city", "id"]
+    assert "warning" not in result

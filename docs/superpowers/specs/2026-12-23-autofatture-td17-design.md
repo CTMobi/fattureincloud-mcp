@@ -125,6 +125,8 @@ Annotazione `_ann()`, come `create_invoice`.
   giorno dell'addebito;
 - `date` è nel futuro o precede la data della fattura originale;
 - il fornitore non si trova, è ambiguo, o è incompleto (sotto);
+- il fornitore è italiano: lo SDI scarta il TD17 con l'errore 00473, e dopo lo scarto il
+  documento si corregge solo dal pannello;
 - nessuna autofattura precedente da cui prendere la serie, e `numeration` manca;
 - esiste già un'autofattura per la stessa fattura (sotto).
 
@@ -206,6 +208,9 @@ originale in `DatiFattureCollegate`, come sulle autofatture del pannello. Una ra
    l'imponibile con il segno. La verifica di FIC guarda il formato: un TD01 al posto di un
    TD17, o una riduzione con importo positivo, la passerebbe.
 
+Entrambe le chiamate hanno un limite di 15 secondi per tentativo (l'SDK ne fa quattro e di
+suo non ne ha): senza, una rete ferma non farebbe mai arrivare l'id della bozza.
+
 La risposta riporta id, numero, serie, data, fornitore, netto, IVA, totale,
 `ei_status`, riferimento originale, esito della verifica con gli errori, codice TD
 letto dall'XML. Se l'XML non è valido, o codice, riferimento o imponibile non sono quelli
@@ -235,6 +240,8 @@ In quel caso l'esito della verifica è `null` e `warning` lo spiega.
   documento (nei limiti).
 - Rifiuta comunque un TD01, che FIC ammette su questo tipo ma qui è un TD17 a cui manca
   `ei_raw`, e un TD17 senza riferimento alla fattura originale.
+- Rifiuta un TD17, TD18, TD19 o TD28 con un cedente italiano nell'XML (`IdPaese` `IT`,
+  errore SDI 00473), anche se creato dal pannello.
 - Un'autofattura del pannello con un altro codice e senza `ei_raw` passa: non c'è un valore
   atteso da confrontare. Il controllo regge solo se FIC conserva `ei_raw` sulle bozze del
   tool. Lo dice la prova dal vivo; se non lo conserva, `send_to_sdi` accetta solo TD17 su

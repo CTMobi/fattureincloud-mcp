@@ -56,6 +56,11 @@ RECEIVED_DOCUMENT_TYPES = ("expense", "passive_credit_note", "passive_delivery_n
 SELF_INVOICE_EI_CODE = "M5UXCR1"
 # The rest of what the panel puts in its own TD17, read on real ones.
 SELF_INVOICE_TAX_REGIME = "RF01"
+# Codes the SDI discards (error 00473) when the supplier's country is IT.
+FOREIGN_SUPPLIER_CODES = ("TD17", "TD18", "TD19", "TD28")
+# Seconds per attempt: the SDK has no limit of its own, and its HTTP client
+# tries four times, so an e-invoice check can last a minute.
+EI_CHECK_TIMEOUT = 15
 SELF_INVOICE_PAYMENT_METHOD = "MP05"
 SELF_INVOICE_DESCRIPTION = "integrazione/autofattura per acquisto servizi dall'estero"
 
@@ -493,7 +498,8 @@ def _verify_e_invoice(document_id):
     verdict. Never raises: a caller that has just created the document must
     still report it."""
     try:
-        response = einvoice_api.verify_e_invoice_xml(company_id=COMPANY_ID, document_id=document_id)
+        response = einvoice_api.verify_e_invoice_xml(
+            company_id=COMPANY_ID, document_id=document_id, _request_timeout=EI_CHECK_TIMEOUT)
         success = response.data.success
     except ApiException as e:
         if e.status == 422:
@@ -519,11 +525,11 @@ def _xml_errors_of(refusal):
 
 
 def _read_e_invoice_xml(document_id):
-    """What the e-invoice XML declares: document code, linked invoices as
-    (number, date) and signed taxable amount. Raises when the XML cannot be
-    downloaded or parsed."""
+    """What the e-invoice XML declares: document code, supplier's country, linked
+    invoices as (number, date) and signed taxable amount. Raises when the XML
+    cannot be downloaded or parsed."""
     root = ET.fromstring(einvoice_api.get_e_invoice_xml(
-        company_id=COMPANY_ID, document_id=document_id))
+        company_id=COMPANY_ID, document_id=document_id, _request_timeout=EI_CHECK_TIMEOUT))
     # {*}: the root is namespaced, its children are not
     references = [
         ((n.findtext("{*}IdDocumento") or "").strip(),
@@ -532,6 +538,8 @@ def _read_e_invoice_xml(document_id):
     ]
     return {
         "td_code": (root.findtext(".//{*}DatiGeneraliDocumento/{*}TipoDocumento") or "").strip() or None,
+        "supplier_country": (root.findtext(
+            ".//{*}CedentePrestatore/{*}DatiAnagrafici/{*}IdFiscaleIVA/{*}IdPaese") or "").strip(),
         "references": [r for r in references if r[0]],
         "taxable": round(sum(float(n.text) for n in root.iterfind(
             ".//{*}DatiRiepilogo/{*}ImponibileImporto")), 2),
@@ -582,6 +590,8 @@ def _self_invoice_xml_error(doc, xml):
         return f"l'XML ha codice {code or 'assente'}: non è un'autofattura"
     if stored and code != stored:
         return f"l'XML ha codice {code}, il documento {stored}"
+    if code in FOREIGN_SUPPLIER_CODES and xml["supplier_country"] == "IT":
+        return f"l'XML ha un fornitore italiano, che lo SDI scarta su un {code} (errore 00473)"
     if code == "TD17" and not xml["references"]:
         return "l'XML non riporta la fattura originale del fornitore"
     for number, date in _original_references(doc):
@@ -773,6 +783,10 @@ def create_self_invoice(arguments):
         arguments.get("supplier_id"), source.get("entity") or {})
     if supplier_error:
         return _error(supplier_error, **({"candidati": candidates} if candidates else {}))
+    if _same_text(supplier.get("country"), "Italia") or _same_text(supplier.get("country_iso"), "IT"):
+        return _error(f"Il fornitore '{supplier.get('name')}' è italiano: un TD17 integra acquisti "
+                      "dall'estero e lo SDI lo scarterebbe (errore 00473). Se è la sede italiana di "
+                      "un'azienda estera, in anagrafica va il paese della casa madre.")
 
     negative = source_type == "passive_credit_note" or source_net < 0
     net = abs(source_net) if amount is None else round(amount, 2)
@@ -844,6 +858,8 @@ def create_self_invoice(arguments):
         td_code = xml["td_code"]
         if td_code != "TD17":
             wrong.append(f"il codice è {td_code or 'assente'} invece di TD17")
+        if xml["supplier_country"] == "IT":
+            wrong.append("il fornitore risulta italiano: lo SDI lo scarta (errore 00473)")
         if (number, original_date_str) not in xml["references"]:
             wrong.append(f"manca il riferimento alla fattura {number} del {original_date_str}")
         if abs(xml["taxable"] - net) >= 0.005:
@@ -1349,7 +1365,7 @@ async def list_tools():
         ),
         Tool(
             name="create_self_invoice",
-            description="Crea la BOZZA di un'autofattura TD17 (integrazione per servizi acquistati dall'estero in reverse charge) da una spesa o da una nota di credito ricevuta già registrata. Non invia mai: per l'invio c'è send_to_sdi. Una nota di credito, o una spesa negativa, produce un TD17 con importi negativi. Il fornitore deve avere paese, indirizzo e città nell'anagrafica fornitori. Rifiuta se esiste già un'autofattura per la stessa fattura: non fare chiamate in parallelo sulla stessa spesa, perché supererebbero entrambe il controllo. Se la risposta ha un warning NON inviare la bozza: segui quello che dice. Non inventare il numero della fattura del fornitore: se manca, chiedilo all'utente. IMPORTANTE: Chiedere sempre conferma all'utente prima di eseguire.",
+            description="Crea la BOZZA di un'autofattura TD17 (integrazione per servizi acquistati dall'estero in reverse charge) da una spesa o da una nota di credito ricevuta già registrata. Non invia mai: per l'invio c'è send_to_sdi. Una nota di credito, o una spesa negativa, produce un TD17 con importi negativi. Il fornitore deve essere estero e avere paese, indirizzo e città nell'anagrafica fornitori. Rifiuta se esiste già un'autofattura per la stessa fattura: non fare chiamate in parallelo sulla stessa spesa, perché supererebbero entrambe il controllo. Se la risposta ha un warning NON inviare la bozza: segui quello che dice. Non inventare il numero della fattura del fornitore: se manca, chiedilo all'utente. IMPORTANTE: Chiedere sempre conferma all'utente prima di eseguire.",
             inputSchema={
                 "type": "object",
                 "properties": {
@@ -1442,7 +1458,7 @@ async def list_tools():
         ),
         Tool(
             name="send_to_sdi",
-            description="Invia fattura, NDC o autofattura allo SDI. ATTENZIONE: Azione irreversibile! Chiedere SEMPRE conferma esplicita all'utente. Prima di inviare verifica l'XML: se non è valido non invia e riporta gli errori da correggere (xml_errors); se la verifica non risponde non invia, e va riprovato. Su un'autofattura controlla anche codice TD e riferimento alla fattura originale. Accetta i documenti mai inviati e quelli da reinviare (ei_status rejected, discarded, error): prima di reinviare correggi la causa, che get_invoice_status riporta.",
+            description="Invia fattura, NDC o autofattura allo SDI. ATTENZIONE: Azione irreversibile! Chiedere SEMPRE conferma esplicita all'utente. Prima di inviare verifica l'XML: se non è valido non invia e riporta gli errori da correggere (xml_errors); se la verifica non risponde non invia, e va riprovato. Su un'autofattura controlla anche codice TD, paese del fornitore e riferimento alla fattura originale. Accetta i documenti mai inviati e quelli da reinviare (ei_status rejected, discarded, error): prima di reinviare correggi la causa, che get_invoice_status riporta.",
             inputSchema={
                 "type": "object",
                 "properties": {

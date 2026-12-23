@@ -96,11 +96,16 @@ def _self_doc(**over):
     return IssuedDocument.from_dict({k: v for k, v in doc.items() if v is not None}).to_dict()
 
 
-def _xml(td="TD17", refs=(("INV-1", "2026-03-05"),), taxable="100.00"):
+def _xml(td="TD17", refs=(("INV-1", "2026-03-05"),), taxable="100.00", country="IE"):
     linked = "".join(f"<DatiFattureCollegate><IdDocumento>{n}</IdDocumento><Data>{d}</Data>"
                      "</DatiFattureCollegate>" for n, d in refs)
     return ('<?xml version="1.0" encoding="UTF-8"?>'
-            '<p:FatturaElettronica xmlns:p="urn:test"><FatturaElettronicaBody><DatiGenerali>'
+            '<p:FatturaElettronica xmlns:p="urn:test"><FatturaElettronicaHeader>'
+            f"<CedentePrestatore><DatiAnagrafici><IdFiscaleIVA><IdPaese>{country}</IdPaese>"
+            "</IdFiscaleIVA></DatiAnagrafici></CedentePrestatore><CessionarioCommittente>"
+            "<DatiAnagrafici><IdFiscaleIVA><IdPaese>IT</IdPaese></IdFiscaleIVA></DatiAnagrafici>"
+            "</CessionarioCommittente></FatturaElettronicaHeader>"
+            "<FatturaElettronicaBody><DatiGenerali>"
             f"<DatiGeneraliDocumento><TipoDocumento>{td}</TipoDocumento></DatiGeneraliDocumento>"
             f"{linked}</DatiGenerali><DatiBeniServizi><DatiRiepilogo><ImponibileImporto>{taxable}"
             "</ImponibileImporto></DatiRiepilogo></DatiBeniServizi></FatturaElettronicaBody>"
@@ -176,6 +181,9 @@ def test_send_to_sdi_does_not_send_what_it_could_not_verify(server_module, verif
     ({}, _xml(refs=(("INV-1", "2026-03-06"),))),              # data diversa
     ({}, "non è xml"),
     ({}, ApiException(status=0, reason="Unsupported content type: application/xml")),
+    # scarto SDI 00473: il cedente di un'integrazione non può essere italiano
+    ({}, _xml(country="IT")),
+    ({"ei_raw": None}, _xml(td="TD18", refs=(), country="IT")),
 ])
 def test_send_to_sdi_refuses_a_self_invoice_with_the_wrong_xml(server_module, doc, xml):
     payload, send = _send(server_module, _self_doc(**doc), xml=xml)
@@ -188,6 +196,8 @@ def test_send_to_sdi_refuses_a_self_invoice_with_the_wrong_xml(server_module, do
     ({"ei_status": "discarded"}, _xml()),
     # dal pannello, altro codice e niente ei_raw: nessun valore atteso
     ({"ei_raw": None, "ei_data": None}, _xml(td="TD18", refs=())),
+    # reverse charge interno: qui il cedente è italiano
+    ({"ei_raw": None, "ei_data": None}, _xml(td="TD16", refs=(), country="IT")),
 ])
 def test_send_to_sdi_sends_a_coherent_self_invoice(server_module, doc, xml):
     payload, send = _send(server_module, _self_doc(**doc), xml=xml)
@@ -637,6 +647,7 @@ INVALID = UnprocessableEntityException(status=422, data=VerifyEInvoiceXmlErrorRe
     ({"xml": _xml(td="TD01")}, True),
     ({"xml": _xml(refs=())}, True),
     ({"xml": _xml(taxable="99.00")}, True),
+    ({"xml": _xml(country="IT")}, True),
     ({"xml": ApiException(status=0, reason="Unsupported content type: application/xml")}, True),
 ])
 def test_a_wrong_draft_is_reported_not_hidden(server_module, kwargs, valid):
@@ -690,3 +701,22 @@ def test_a_failed_check_does_not_suggest_a_new_draft(server_module):
     payload, _ = _create(server_module, verify=INVALID)
     assert "non inviare" in payload["warning"].lower() and "delete_invoice" in payload["warning"]
     assert payload["xml_errors"] == ["CAP mancante"]
+
+
+@pytest.mark.parametrize("country", [
+    {"country": " italia "}, {"country": "Italy", "country_iso": "IT"}])
+def test_an_italian_supplier_is_refused(server_module, country):
+    payload, create = _create(server_module, supplier={**SUPPLIER, **country})
+    assert payload["success"] is False and "italiano" in payload["error"]
+    create.assert_not_called()
+
+
+def test_the_checks_do_not_wait_forever(server_module):
+    """Senza un limite l'SDK aspetta all'infinito, e l'id della bozza non arriva mai."""
+    with patch.object(server_module.einvoice_api, "verify_e_invoice_xml",
+                      return_value=VERIFIED) as verify, \
+         patch.object(server_module.einvoice_api, "get_e_invoice_xml", return_value=_xml()) as read:
+        server_module._verify_e_invoice(42)
+        server_module._read_e_invoice_xml(42)
+    assert 0 < verify.call_args.kwargs["_request_timeout"] <= 15
+    assert 0 < read.call_args.kwargs["_request_timeout"] <= 15

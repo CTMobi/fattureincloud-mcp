@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- NEW: `create_self_invoice` drafts a TD17 self-invoice from a registered expense or supplier credit note, and never sends it. It takes the supplier's address from the registry, the numeration from the latest self-invoice and the original invoice from the expense, or from the arguments. A credit note, or a negative expense, gives a TD17 with negative amounts. It refuses a supplier invoice that already has a self-invoice, a document with VAT or not in euro, and a supplier without country, address or city. After the creation it reads the XML back: a `warning` means the draft must not be sent. The token needs `issued_documents.self_invoices:a` and `entity.suppliers:r`.
 - NEW: `get_invoice_status` reports `rejection_reason` (`code`, `reason`, `solution`, `date`) for a document in status `discarded`, `rejected` or `error`. It is `null` when FattureInCloud has none; when the reason cannot be read a `warning` says so and the status is still reported.
 - NEW: `list_invoices` and `get_invoice` report `numeration`, and `get_invoice` also `ei_data` and `ei_raw`, when the document has them. On a self-invoice `ei_raw` holds the TD code and the supplier's original invoice.
 - CHANGE: `update_document` and `set_payment` refuse a self-invoice. The first rebuilds the document and could lose its e-invoice attributes, the second would settle a document that is not a debt: the payment belongs to the supplier's original expense.

@@ -12,7 +12,7 @@ MCP server that connects Claude (Desktop, Code, or any MCP client) to **FattureI
 
 > ⚠️ **Unofficial integration.** Not affiliated with, endorsed by, or sponsored by TeamSystem S.p.A., owner of the FattureInCloud trademark. The trademark is used here for descriptive purposes only.
 
-## Features (25 tools)
+## Features (26 tools)
 
 | Tool | Description |
 |------|-------------|
@@ -26,6 +26,7 @@ MCP server that connects Claude (Desktop, Code, or any MCP client) to **FattureI
 | `create_invoice` | Create a draft invoice (optional `revenue_center`) |
 | `create_credit_note` | Create a draft credit note (optional `revenue_center`) |
 | `create_proforma` | Create a draft proforma (optional `revenue_center`) |
+| `create_self_invoice` | Create a draft TD17 self-invoice (reverse charge on services bought abroad) from a registered expense or supplier credit note; refuses duplicates and checks the XML |
 | `convert_proforma_to_invoice` | Convert a proforma into a draft electronic invoice (optional `revenue_center`) |
 | `update_document` | Partial update of a draft document (optional `revenue_center`); refuses self-invoices |
 | `duplicate_invoice` | Duplicate an invoice with a new date (optional `revenue_center`) |
@@ -92,7 +93,7 @@ Restart your MCP client after editing the config.
 | `FIC_CACHE_DIR` | no | Override cache directory (default `~/.fattureincloud-mcp/cache`) |
 | `FIC_CACHE_DISABLED` | no | Set to `1` to disable the local cache |
 
-**How to get the FattureInCloud credentials:** log into [FattureInCloud](https://secure.fattureincloud.it/), go to *Settings → API and Integrations*, create a **Manual Token** with the permissions you need. The `COMPANY_ID` is in the URL after `/c/` once you select a company.
+**How to get the FattureInCloud credentials:** log into [FattureInCloud](https://secure.fattureincloud.it/), go to *Settings → API and Integrations*, create a **Manual Token** with the permissions you need. `create_self_invoice` needs `issued_documents.self_invoices:a` to write the draft and `entity.suppliers:r` to read the supplier registry. The `COMPANY_ID` is in the URL after `/c/` once you select a company.
 
 ## Usage examples
 

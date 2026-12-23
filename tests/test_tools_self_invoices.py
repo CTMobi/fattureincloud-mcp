@@ -20,9 +20,12 @@ from unittest.mock import MagicMock, patch
 
 from fattureincloud_python_sdk.exceptions import (
     ApiException, NotFoundException, ServiceException, UnprocessableEntityException)
+from fattureincloud_python_sdk.models.create_issued_document_request import (
+    CreateIssuedDocumentRequest)
 from fattureincloud_python_sdk.models.get_e_invoice_rejection_reason_response import (
     GetEInvoiceRejectionReasonResponse)
 from fattureincloud_python_sdk.models.issued_document import IssuedDocument
+from fattureincloud_python_sdk.models.received_document import ReceivedDocument
 from fattureincloud_python_sdk.models.verify_e_invoice_xml_error_response import (
     VerifyEInvoiceXmlErrorResponse)
 
@@ -107,13 +110,16 @@ def _xml(td="TD17", refs=(("INV-1", "2026-03-05"),), taxable="100.00"):
 VERIFIED = MagicMock(data=MagicMock(success=True))
 
 
+def _outcome(value):
+    """Argomenti di un mock che restituisce `value`, o lo solleva se è un'eccezione."""
+    return {"side_effect": value} if isinstance(value, Exception) else {"return_value": value}
+
+
 def _send(server, doc, verify=VERIFIED, xml=None):
     """Chiama send_to_sdi. verify e xml: valore, oppure eccezione da sollevare."""
-    def result(value):
-        return {"side_effect": value} if isinstance(value, Exception) else {"return_value": value}
     with patch.object(server.issued_api, "get_issued_document", return_value=_doc_response(doc)), \
-         patch.object(server.einvoice_api, "verify_e_invoice_xml", **result(verify)), \
-         patch.object(server.einvoice_api, "get_e_invoice_xml", **result(xml or _xml())), \
+         patch.object(server.einvoice_api, "verify_e_invoice_xml", **_outcome(verify)), \
+         patch.object(server.einvoice_api, "get_e_invoice_xml", **_outcome(xml or _xml())), \
          patch.object(server.einvoice_api, "send_e_invoice") as send:
         out = _run(server.call_tool("send_to_sdi", {"document_id": 42}))
     return json.loads(out[0].text), send
@@ -197,10 +203,10 @@ SPEC_STATUSES = ["attempt", "missing", "not_sent", "sent", "pending", "processin
 
 
 def _status(server, status, reason=None):
-    kwargs = {"side_effect": reason} if isinstance(reason, Exception) else {"return_value": reason}
     with patch.object(server.issued_api, "get_issued_document",
                       return_value=_doc_response(_self_doc(ei_status=status))), \
-         patch.object(server.einvoice_api, "get_e_invoice_rejection_reason", **kwargs) as read:
+         patch.object(server.einvoice_api, "get_e_invoice_rejection_reason",
+                      **_outcome(reason)) as read:
         out = _run(server.call_tool("get_invoice_status", {"document_id": 42}))
     return json.loads(out[0].text), read
 
@@ -458,3 +464,229 @@ def test_self_invoices_since_reads_from_january(server_module):
     assert listed.call_args.kwargs["type"] == "self_supplier_invoice"
     assert listed.call_args.kwargs["q"] == "date >= '2025-01-01'"
     assert listed.call_args.kwargs["fieldset"] == "detailed"
+
+
+def _create(server, args=None, expense=None, supplier=SUPPLIER, existing=None, pages=1,
+            verify=VERIFIED, xml=None):
+    """Chiama create_self_invoice su una spesa. Restituisce la risposta e il mock della creazione."""
+    source = ReceivedDocument.from_dict({k: v for k, v in {
+        "id": 5, "type": "expense", "invoice_number": "INV-1", "date": "2026-03-05",
+        "amount_net": 100.0, "amount_vat": 0, "currency": {"id": "EUR"},
+        "entity": {"name": "Example Cloud Ltd"}, **(expense or {})}.items() if v is not None}).to_dict()
+    if existing is None:
+        existing = [_self_doc(ei_raw=_raw(refs=(("OLD-1", "2026-02-05"),)))]
+
+    def create_document(*, company_id, create_issued_document_request):
+        sent = CreateIssuedDocumentRequest.from_dict(create_issued_document_request).data.to_dict()
+        return _doc_response({**sent, "id": 42, "number": 4})
+
+    # il cliente 7 è un'altra azienda: il suo codice destinatario non deve finire nel TD17
+    client = _doc_response({"id": 7, "name": "Cliente", "ei_code": "ABCDEFG"})
+    suppliers = MagicMock(data=[_sdk_obj(supplier)], last_page=1)
+    listing = MagicMock(data=[_sdk_obj(d) for d in existing], last_page=pages)
+    with patch.object(server.received_api, "get_received_document", return_value=_doc_response(source)), \
+         patch.object(server.clients_api, "get_client", return_value=client), \
+         patch.object(server.suppliers_api, "get_supplier", return_value=_doc_response(supplier)), \
+         patch.object(server.suppliers_api, "list_suppliers", return_value=suppliers), \
+         patch.object(server.issued_api, "list_issued_documents", return_value=listing) as listed, \
+         patch.object(server.einvoice_api, "verify_e_invoice_xml", **_outcome(verify)), \
+         patch.object(server.einvoice_api, "get_e_invoice_xml", **_outcome(xml or _xml())), \
+         patch.object(server.einvoice_api, "send_e_invoice") as send, \
+         patch.object(server.issued_api, "create_issued_document",
+                      side_effect=create_document) as create:
+        out = _run(server.call_tool("create_self_invoice", {
+            "received_document_id": 5, "date": "2026-03-20", **(args or {})}))
+    send.assert_not_called()
+    create.listed = listed
+    return json.loads(out[0].text), create
+
+
+def _sent_body(create):
+    return create.call_args.kwargs["create_issued_document_request"]["data"]
+
+
+def test_create_self_invoice_body(server_module):
+    payload, create = _create(server_module)
+    request = create.call_args.kwargs["create_issued_document_request"]
+    body = request["data"]
+    assert request["options"] == {"fix_payments": True}
+    assert body["type"] == "self_supplier_invoice" and body["e_invoice"] is True
+    assert body["date"] == "2026-03-20" and body["numeration"] == "Autofattura"
+    assert "number" not in body
+    assert body["entity"] == {**SUPPLIER, "ei_code": "M5UXCR1"}
+    assert body["items_list"][0]["qty"] == 1
+    assert body["items_list"][0]["net_price"] == 100.0
+    assert body["items_list"][0]["vat"] == {"id": 0}  # il 22% attivo in VAT_TYPES
+    assert body["items_list"][0]["name"] == \
+        "integrazione/autofattura per acquisto servizi dall'estero"
+    assert body["payments_list"] == [
+        {"amount": 122.0, "due_date": "2026-03-20", "status": "reversed"}]
+    assert body["ei_data"] == {"payment_method": "MP05"}
+    raw = body["ei_raw"]
+    assert raw["FatturaElettronicaBody"]["DatiGenerali"] == {
+        "DatiGeneraliDocumento": {"TipoDocumento": "TD17"},
+        "DatiFattureCollegate": [{"IdDocumento": "INV-1", "Data": "2026-03-05"}]}
+    assert raw["FatturaElettronicaHeader"]["CedentePrestatore"]["DatiAnagrafici"] == \
+        {"RegimeFiscale": "RF01"}
+    assert (payload["amount_net"], payload["amount_vat"], payload["total"]) == (100.0, 22.0, 122.0)
+    assert payload["xml_valid"] is True and payload["td_code"] == "TD17"
+    assert not {"warning", "nota", "nota_importo"} & payload.keys()
+
+
+@pytest.mark.parametrize("expense", [
+    {"type": "passive_credit_note", "amount_net": 100.0},
+    {"type": "passive_credit_note", "amount_net": -100.0},
+    {"type": "expense", "amount_net": -100.0},
+])
+def test_a_reduction_is_a_negative_td17(server_module, expense):
+    payload, create = _create(server_module, expense=expense, xml=_xml(taxable="-100.00"))
+    body = _sent_body(create)
+    assert body["type"] == "self_supplier_invoice"
+    assert body["items_list"][0]["net_price"] == -100.0
+    assert body["payments_list"][0]["amount"] == -122.0
+    assert payload["total"] == -122.0 and payload["nota"] and "warning" not in payload
+
+
+@pytest.mark.parametrize("sign", [1, -1])
+@pytest.mark.parametrize("args,vat_id,total", [
+    ({"vat_rate": 10}, 3, 110.0),
+    ({"vat_id": 3}, 3, 110.0),
+    ({"vat_rate": 0}, 6, 100.0),       # un solo 0% attivo: non è ambiguo
+])
+def test_the_vat_rate_reaches_the_line(server_module, args, vat_id, total, sign):
+    payload, create = _create(server_module, args, {"amount_net": sign * 100.0},
+                              xml=_xml(taxable=f"{sign * 100:.2f}"))
+    body = _sent_body(create)
+    assert body["items_list"][0]["vat"] == {"id": vat_id}
+    assert body["payments_list"][0]["amount"] == payload["total"] == sign * total
+    assert str(payload["amount_vat"]) != "-0.0"
+
+
+@pytest.mark.parametrize("doc_type,net,sign", [
+    ("expense", 100.0, 1), ("expense", -100.0, -1), ("passive_credit_note", 100.0, -1)])
+def test_amount_net_replaces_the_expense_net(server_module, doc_type, net, sign):
+    payload, create = _create(server_module, {"amount_net": 150.004},
+                              {"type": doc_type, "amount_net": net},
+                              xml=_xml(taxable=f"{sign * 150:.2f}"))
+    body = _sent_body(create)
+    assert body["items_list"][0]["net_price"] == sign * 150.0
+    assert "100" in payload["nota_importo"] and "150" in payload["nota_importo"]
+    assert "warning" not in payload
+
+
+LONG = "X" * 21
+
+
+@pytest.mark.parametrize("args,expense,word", [
+    ({"date": None}, {}, "date"),
+    ({"date": "2099-01-01"}, {}, "futuro"),
+    ({"date": "2026-03-04"}, {}, "precede"),
+    ({}, {"type": "self_invoice"}, "self_invoice"),
+    ({}, {"amount_net": 0}, "netto"),
+    ({}, {"amount_vat": 22.0}, "IVA"),
+    ({}, {"currency": {"id": "USD"}}, "USD"),
+    ({"amount_net": 0}, {}, "amount_net"),
+    ({"amount_net": -5}, {}, "amount_net"),
+    ({}, {"invoice_number": None}, "original_invoice_number"),
+    ({"original_invoice_number": "INV-9"}, {}, "original_invoice_date"),
+    ({"original_invoice_number": LONG, "original_invoice_date": "2026-03-05"}, {}, "20 caratteri"),
+    ({}, {"invoice_number": LONG}, "20 caratteri"),
+])
+def test_create_self_invoice_refuses(server_module, args, expense, word):
+    payload, create = _create(server_module, args, expense)
+    assert payload["success"] is False and word in payload["error"]
+    create.assert_not_called()
+
+
+@pytest.mark.parametrize("net", [100.0, -100.0])
+def test_an_ambiguous_zero_rate_is_refused(server_module, net):
+    rates = MagicMock(data=[_sdk_obj({"id": i, "value": 0.0, "description": f"Natura {i}",
+                                      "is_disabled": False, "default": False}) for i in (6, 7)])
+    with patch.object(server_module.info_api, "list_vat_types", return_value=rates):
+        payload, create = _create(server_module, {"vat_rate": 0}, {"amount_net": net})
+    assert payload["success"] is False and "vat_id" in payload["error"]
+    create.assert_not_called()
+
+
+def test_a_duplicate_is_refused_with_its_details(server_module):
+    payload, create = _create(server_module, existing=[_self_doc(id=9, ei_status="discarded")])
+    assert payload["success"] is False
+    assert payload["autofattura_esistente"] == {
+        "id": 9, "number": 3, "date": "2026-03-20", "ei_status": "discarded"}
+    assert "send_to_sdi" in payload["error"]
+    create.assert_not_called()
+
+
+@pytest.mark.parametrize("kwargs,word", [
+    ({"existing": []}, "numeration"),
+    ({"pages": 11}, "pannello"),
+])
+def test_an_unusable_listing_is_refused(server_module, kwargs, word):
+    payload, create = _create(server_module, **kwargs)
+    assert payload["success"] is False and word in payload["error"]
+    create.assert_not_called()
+
+
+INVALID = UnprocessableEntityException(status=422, data=VerifyEInvoiceXmlErrorResponse.from_dict(
+    {"error": {"validation_result": {"xml_errors": ["CAP mancante"]}}}))
+
+
+@pytest.mark.parametrize("kwargs,valid", [
+    ({"verify": INVALID}, False),
+    ({"verify": TimeoutError("lento")}, None),
+    ({"xml": _xml(td="TD01")}, True),
+    ({"xml": _xml(refs=())}, True),
+    ({"xml": _xml(taxable="99.00")}, True),
+    ({"xml": ApiException(status=0, reason="Unsupported content type: application/xml")}, True),
+])
+def test_a_wrong_draft_is_reported_not_hidden(server_module, kwargs, valid):
+    payload, _ = _create(server_module, **kwargs)
+    assert payload["success"] is True and payload["id"] == 42
+    assert payload["xml_valid"] is valid and payload["warning"]
+
+
+def test_a_credit_with_a_positive_xml_is_flagged(server_module):
+    payload, _ = _create(server_module, expense={"type": "passive_credit_note"}, xml=_xml())
+    assert "imponibile" in payload["warning"]
+
+
+def test_a_given_numeration_needs_no_previous_self_invoice(server_module):
+    payload, create = _create(server_module, {"numeration": "TD"}, existing=[])
+    assert payload["success"] is True and _sent_body(create)["numeration"] == "TD"
+
+
+def test_duplicates_are_read_from_the_year_before_the_invoice(server_module):
+    _, create = _create(server_module)
+    assert create.listed.call_args.kwargs["type"] == "self_supplier_invoice"
+    assert "2025-01-01" in create.listed.call_args.kwargs["q"]
+
+
+def test_the_invoice_date_alone_replaces_the_expense_date(server_module):
+    payload, _ = _create(server_module, {"original_invoice_date": "2026-03-01"},
+                         xml=_xml(refs=(("INV-1", "2026-03-01"),)))
+    assert payload["original_invoice"] == {"number": "INV-1", "date": "2026-03-01"}
+    assert "warning" not in payload
+
+
+def test_a_given_number_wins_over_the_expense(server_module):
+    payload, create = _create(
+        server_module, {"original_invoice_number": " INV-9 ", "original_invoice_date": "2026-03-01"},
+        xml=_xml(refs=(("INV-9", "2026-03-01"),)))
+    linked = _sent_body(create)["ei_raw"]["FatturaElettronicaBody"]["DatiGenerali"]
+    assert linked["DatiFattureCollegate"] == [{"IdDocumento": "INV-9", "Data": "2026-03-01"}]
+    assert "warning" not in payload
+
+
+def test_an_unusable_supplier_is_refused_with_the_candidates(server_module):
+    payload, create = _create(server_module, expense={"entity": {"name": "Example Cloud"}})
+    assert payload["success"] is False
+    assert payload["candidati"] == [{"id": 7, "name": "Example Cloud Ltd"}]
+    create.assert_not_called()
+
+
+def test_a_failed_check_does_not_suggest_a_new_draft(server_module):
+    payload, _ = _create(server_module, verify=TimeoutError("lento"))
+    assert "non ricrearla" in payload["warning"]
+    payload, _ = _create(server_module, verify=INVALID)
+    assert "non inviare" in payload["warning"].lower() and "delete_invoice" in payload["warning"]
+    assert payload["xml_errors"] == ["CAP mancante"]

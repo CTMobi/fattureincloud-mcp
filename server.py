@@ -54,6 +54,10 @@ RECEIVED_DOCUMENT_TYPES = ("expense", "passive_credit_note", "passive_delivery_n
 # Fatture in Cloud's own SDI code, the same for all its customers: the recipient
 # of a self-invoice is the company itself, not the supplier it is made out to.
 SELF_INVOICE_EI_CODE = "M5UXCR1"
+# The rest of what the panel puts in its own TD17, read on real ones.
+SELF_INVOICE_TAX_REGIME = "RF01"
+SELF_INVOICE_PAYMENT_METHOD = "MP05"
+SELF_INVOICE_DESCRIPTION = "integrazione/autofattura per acquisto servizi dall'estero"
 
 ACCESS_TOKEN = os.getenv("FIC_ACCESS_TOKEN", "")
 COMPANY_ID = int(os.getenv("FIC_COMPANY_ID", "0"))
@@ -709,6 +713,176 @@ def _amount_due_of(doc):
             - (doc.get("amount_other_withholding_tax") or 0))
 
 
+def create_self_invoice(arguments):
+    """Draft a TD17 from a registered expense or supplier credit note. Every
+    refusal comes before the write; after it the answer is always a success with
+    the id, since an error would lead the caller to create a second draft."""
+    if arguments.get("date") is None:
+        return _error("date è obbligatoria: è la data del TD17 e decide il periodo IVA.")
+    invoice_date, date_error = _iso_date(arguments["date"])
+    if date_error:
+        return _error(date_error)
+    if invoice_date > datetime.now():
+        return _error(f"date {invoice_date:%Y-%m-%d} è nel futuro.")
+
+    amount = arguments.get("amount_net")
+    if amount is not None:
+        valid = isinstance(amount, (int, float)) and not isinstance(amount, bool)
+        if not valid or not 0 < round(amount, 2) < float("inf"):
+            return _error(f"amount_net = {arguments['amount_net']!r}: serve un importo positivo in "
+                          "euro. Il segno lo dà il documento di partenza.")
+
+    source = received_api.get_received_document(
+        company_id=COMPANY_ID, document_id=arguments["received_document_id"], fieldset="detailed"
+    ).data.to_dict()
+    source_type = _enum_value(source.get("type"))
+    if source_type not in ("expense", "passive_credit_note"):
+        return _error(f"Il documento è di tipo {source_type}: un TD17 si crea da una spesa (expense) "
+                      "o da una nota di credito ricevuta (passive_credit_note).")
+    source_net = round(source.get("amount_net") or 0, 2)
+    if not source_net:
+        return _error("Il documento ha netto zero: non c'è un imponibile da integrare.")
+    if source.get("amount_vat"):
+        return _error(f"Il documento ha IVA {source['amount_vat']}: non è un acquisto in reverse charge.")
+    currency = (source.get("currency") or {}).get("id") or "EUR"
+    if currency != "EUR":
+        return _error(f"Il documento è in {currency}: il tool lavora solo in euro e non converte.")
+
+    given_number = str(arguments.get("original_invoice_number") or "").strip()
+    number = given_number or str(source.get("invoice_number") or "").strip()
+    if not number:
+        return _error("Il documento non riporta il numero della fattura del fornitore: leggilo dalla "
+                      "fattura e passa original_invoice_number e original_invoice_date.")
+    if len(number) > 20:
+        return _error(f"Il numero della fattura originale '{number}' supera i 20 caratteri ammessi "
+                      "dall'XML: passa original_invoice_number e original_invoice_date.")
+    given_date = arguments.get("original_invoice_date")
+    if given_number and given_date is None:
+        return _error("Con original_invoice_number serve anche original_invoice_date: la data della "
+                      "spesa può essere quella dell'addebito.")
+    original_date, date_error = _iso_date(
+        given_date if given_date is not None else str(source.get("date") or "")[:10],
+        "original_invoice_date")
+    if date_error:
+        return _error(date_error)
+    if invoice_date < original_date:
+        return _error(f"date {invoice_date:%Y-%m-%d} precede la data della fattura originale "
+                      f"({original_date:%Y-%m-%d}).")
+
+    supplier, supplier_error, candidates = _resolve_supplier(
+        arguments.get("supplier_id"), source.get("entity") or {})
+    if supplier_error:
+        return _error(supplier_error, **({"candidati": candidates} if candidates else {}))
+
+    negative = source_type == "passive_credit_note" or source_net < 0
+    net = abs(source_net) if amount is None else round(amount, 2)
+    net = -net if negative else net
+
+    existing, truncated = _self_invoices_since(original_date.year - 1)
+    if truncated:
+        return _error("Troppe autofatture per escludere un duplicato: crea il TD17 dal pannello.")
+    duplicate = _duplicate_self_invoice(
+        existing, number=number, date=original_date.date(), supplier=supplier, negative=negative)
+    if duplicate:
+        ei_status = _enum_value(duplicate.get("ei_status"))
+        hint = (" Correggila dal pannello e reinviala con send_to_sdi."
+                if ei_status in ("discarded", "rejected", "error") else "")
+        return _error(
+            f"Esiste già un'autofattura per la fattura {number} di {supplier.get('name')}.{hint}",
+            autofattura_esistente={
+                "id": duplicate.get("id"), "number": duplicate.get("number"),
+                "date": str(duplicate.get("date") or "")[:10], "ei_status": ei_status})
+    numeration = arguments.get("numeration") or _latest_numeration(existing)
+    if not numeration:
+        return _error("Nessuna autofattura precedente da cui prendere la serie: indica numeration.")
+
+    items, items_error = build_items_list([{
+        "name": arguments.get("description") or SELF_INVOICE_DESCRIPTION,
+        "qty": 1,
+        "net_price": net,
+        "vat_rate": arguments.get("vat_rate"),
+        "vat_id": arguments.get("vat_id"),
+    }])
+    if items_error:
+        return _error(items_error)
+    vat = round(net * _vat_value(items[0]) / 100, 2) or 0.0  # a reduction at 0% gives -0.0
+    date_str, original_date_str = f"{invoice_date:%Y-%m-%d}", f"{original_date:%Y-%m-%d}"
+
+    d = issued_api.create_issued_document(
+        company_id=COMPANY_ID,
+        create_issued_document_request={"data": {
+            "type": "self_supplier_invoice",
+            "e_invoice": True,
+            "entity": _entity_of_supplier(supplier),
+            "date": date_str,
+            "numeration": numeration,
+            "items_list": _strip_local_fields(items),
+            # reversed, as in the panel: the supplier is paid on the expense
+            "payments_list": [{
+                "amount": round(net + vat, 2), "due_date": date_str, "status": "reversed"}],
+            "ei_data": {"payment_method": SELF_INVOICE_PAYMENT_METHOD},
+            "ei_raw": {
+                "FatturaElettronicaHeader": {"CedentePrestatore": {
+                    "DatiAnagrafici": {"RegimeFiscale": SELF_INVOICE_TAX_REGIME}}},
+                "FatturaElettronicaBody": {"DatiGenerali": {
+                    "DatiGeneraliDocumento": {"TipoDocumento": "TD17"},
+                    "DatiFattureCollegate": [
+                        {"IdDocumento": number, "Data": original_date_str}]}},
+            },
+        }, "options": {"fix_payments": True}},
+    ).data.to_dict()
+
+    valid, errors = _verify_e_invoice(d.get("id"))
+    wrong = ["l'XML non è valido (vedi xml_errors)"] if valid is False else []
+    unchecked = errors if valid is None else []
+    td_code = None
+    try:
+        xml = _read_e_invoice_xml(d.get("id"))
+    except Exception as e:
+        unchecked.append(f"XML non letto ({type(e).__name__})")
+    else:
+        td_code = xml["td_code"]
+        if td_code != "TD17":
+            wrong.append(f"il codice è {td_code or 'assente'} invece di TD17")
+        if (number, original_date_str) not in xml["references"]:
+            wrong.append(f"manca il riferimento alla fattura {number} del {original_date_str}")
+        if abs(xml["taxable"] - net) >= 0.005:
+            wrong.append(f"l'imponibile è {xml['taxable']} invece di {net}")
+
+    total, _ = _stored_totals(d, net + vat, date_str)
+    result = {
+        "success": True,
+        "id": d.get("id"),
+        "number": d.get("number"),
+        "numeration": d.get("numeration"),
+        "type": _enum_value(d.get("type")),
+        "status": "bozza",
+        "date": str(d.get("date") or "")[:10],
+        "supplier": supplier.get("name"),
+        "amount_net": net,
+        "amount_vat": vat,
+        "total": total,
+        "ei_status": _enum_value(d.get("ei_status")),
+        "original_invoice": {"number": number, "date": original_date_str},
+        "td_code": td_code,
+        "xml_valid": valid,
+        "xml_errors": errors if valid is False else [],
+    }
+    if negative:
+        result["nota"] = "Importi negativi: questo TD17 riduce un acquisto, non ne registra uno."
+    if abs(net) != abs(source_net):
+        result["nota_importo"] = (
+            f"Imponibile {abs(net)} invece del netto {abs(source_net)} del documento di partenza "
+            f"(differenza {round(abs(net) - abs(source_net), 2)}), che resta come registrato.")
+    if wrong:
+        result["warning"] = (f"Non inviare questa bozza: {'; '.join(wrong)}. "
+                             "Eliminala con delete_invoice, correggi la causa e ricreala.")
+    elif unchecked:
+        result["warning"] = (f"Bozza creata, ma controllo non riuscito: {'; '.join(unchecked)}. "
+                             "Esiste già, non ricrearla: controllala dal pannello prima di inviarla.")
+    return [TextContent(type="text", text=json.dumps(result, indent=2, ensure_ascii=False))]
+
+
 def _stored_totals(doc, fallback_total, fallback_due_date):
     """Totals to report after a write: FIC sizes the installment from the
     document, so the local estimate is only a fallback for a response that does
@@ -1170,6 +1344,27 @@ async def list_tools():
                     "revenue_center": {"type": "string", "description": "Centro di ricavo (opzionale, deve esistere — vedi list_cost_centers)"}
                 },
                 "required": ["client_id", "items"]
+            },
+            annotations=_ann(),
+        ),
+        Tool(
+            name="create_self_invoice",
+            description="Crea la BOZZA di un'autofattura TD17 (integrazione per servizi acquistati dall'estero in reverse charge) da una spesa o da una nota di credito ricevuta già registrata. Non invia mai: per l'invio c'è send_to_sdi. Una nota di credito, o una spesa negativa, produce un TD17 con importi negativi. Il fornitore deve avere paese, indirizzo e città nell'anagrafica fornitori. Rifiuta se esiste già un'autofattura per la stessa fattura: non fare chiamate in parallelo sulla stessa spesa, perché supererebbero entrambe il controllo. Se la risposta ha un warning NON inviare la bozza: segui quello che dice. Non inventare il numero della fattura del fornitore: se manca, chiedilo all'utente. IMPORTANTE: Chiedere sempre conferma all'utente prima di eseguire.",
+            inputSchema={
+                "type": "object",
+                "properties": {
+                    "received_document_id": {"type": "integer", "description": "ID della spesa (expense) o della nota di credito ricevuta (passive_credit_note) da integrare"},
+                    "date": {"type": "string", "description": "Data del TD17 YYYY-MM-DD. Nessun default: decide il periodo IVA"},
+                    "original_invoice_number": {"type": "string", "minLength": 1, "description": "Numero della fattura del fornitore, massimo 20 caratteri (default: quello registrato sulla spesa). Se passato serve anche original_invoice_date"},
+                    "original_invoice_date": {"type": "string", "description": "Data della fattura del fornitore YYYY-MM-DD (default: data della spesa)"},
+                    "amount_net": {"type": "number", "exclusiveMinimum": 0, "description": "Imponibile in euro, sempre positivo (default: il netto della spesa). Serve quando l'addebito è diverso dalla fattura"},
+                    "vat_rate": {"type": "number", "description": "Aliquota IVA (default: 22)"},
+                    "vat_id": {"type": ["integer", "string"], "description": "ID aliquota IVA (opzionale, vince su vat_rate)"},
+                    "description": {"type": "string", "description": "Descrizione della riga (default: integrazione/autofattura per acquisto servizi dall'estero)"},
+                    "numeration": {"type": "string", "description": "Serie di numerazione (default: quella dell'autofattura più recente)"},
+                    "supplier_id": {"type": "integer", "description": "ID nell'anagrafica fornitori: serve solo quando il fornitore non si trova da solo"}
+                },
+                "required": ["received_document_id", "date"]
             },
             annotations=_ann(),
         ),
@@ -1690,6 +1885,9 @@ async def call_tool(name: str, arguments: dict) -> list[TextContent]:
                 return [TextContent(type="text", text=json.dumps({"success": False, "error": error}, ensure_ascii=False))]
             result["message"] = f"Proforma #{result['number']} creata come bozza. Non inviabile allo SDI."
             return [TextContent(type="text", text=json.dumps(result, indent=2, ensure_ascii=False))]
+
+        elif name == "create_self_invoice":
+            return create_self_invoice(arguments)
 
         elif name == "convert_proforma_to_invoice":
             doc_id = arguments["document_id"]

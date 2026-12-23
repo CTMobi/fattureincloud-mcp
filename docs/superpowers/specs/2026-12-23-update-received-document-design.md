@@ -55,23 +55,24 @@ dell'utente prima di eseguire, e dice di passare anche la partita IVA quando si 
      documento `locked` come non modificabile, quindi ci si aspetta che lo rifiuti l'API;
    - fornitore ambiguo, secondo la tabella qui sotto.
 4. **Nessuna differenza** con i valori salvati: nessuna scrittura, `success: true` e
-   `changes` vuoto.
+   `changes` vuoto. Qui il confronto è esatto, altrimenti `SRL` non diventerebbe mai `S.r.l.`.
 5. **PUT** con `type`, `entity`, le rate attraverso `_payment_entry` (se ce ne sono) e
    `invoice_number` se cambia. Le righe non si inviano.
 6. **Rilettura** e confronto con il documento di prima.
 
 ### Fornitore: quando si conserva il resto
 
-La partita IVA decide se è la stessa azienda. Se il documento non ne ha una, decide il nome.
-Nel dubbio il tool rifiuta e dice che cosa passare: i dati del vecchio fornitore si perdono
-solo quando la chiamata indica chiaramente un'altra azienda. Se cambia solo il numero,
-`entity` si rimanda com'è salvata.
+È un'altra azienda solo se cambiano sia il nome sia la partita IVA, oppure se cambia il nome e
+il documento non ha una partita IVA. Nel dubbio il tool rifiuta e dice che cosa passare: i
+dati del vecchio fornitore si perdono solo quando la chiamata indica chiaramente un'altra
+azienda. Se cambia solo il numero, `entity` si rimanda com'è salvata.
 
 | Sul documento | Nella chiamata | Esito |
 | --- | --- | --- |
 | partita IVA | stessa partita IVA | `entity` salvata, con i valori passati |
-| partita IVA | partita IVA diversa e nome | solo nome e partita IVA |
-| partita IVA | partita IVA diversa, senza nome | rifiuto: serve il nome |
+| partita IVA | partita IVA diversa, stesso nome | `entity` salvata, con i valori passati: si corregge una partita IVA sbagliata |
+| partita IVA | partita IVA diversa, nome diverso | solo nome e partita IVA |
+| partita IVA | partita IVA diversa, senza nome | rifiuto: serve il nome, uguale o nuovo |
 | partita IVA | stesso nome scritto in altro modo, senza partita IVA | `entity` salvata, con il nome passato |
 | partita IVA | nome diverso, senza partita IVA | rifiuto: serve la partita IVA, uguale o nuova |
 | nome, senza partita IVA | stesso nome, o solo la partita IVA | `entity` salvata, con i valori passati |
@@ -79,9 +80,14 @@ solo quando la chiamata indica chiaramente un'altra azienda. Se cambia solo il n
 | nessun fornitore | nome | solo il nome e, se passata, la partita IVA |
 | nessun fornitore | senza nome, anche se cambia solo il numero | rifiuto: serve il nome, perché il PUT richiede `entity` |
 
-- **Partite IVA:** si confrontano senza spazi e maiuscole. Il prefisso del paese, due lettere,
-  si ignora solo se manca da una delle due: `DE123` e `123` coincidono, `DE123` e `FR123` no.
-- **Nomi:** si confrontano senza maiuscole, spazi e punteggiatura: `S.r.l.` e `SRL` coincidono.
+- **Confronto:** nomi e partite IVA si confrontano solo su lettere e cifre, senza distinguere le
+  maiuscole. `S.r.l.` e `SRL` coincidono, `CHE-123.456.789` e `CHE123456789` anche.
+- **Prefisso del paese:** nelle partite IVA le due lettere iniziali si ignorano solo se mancano
+  da una delle due. `DE123` e `123` coincidono, `DE123` e `FR123` no.
+- **Limite:** due aziende diverse con lo stesso nome risultano una sola, e i dati della prima
+  restano. `changes` mostra comunque la partita IVA vecchia e la nuova.
+- **Documento senza fornitore:** `set_payment` in quel caso omette `entity` e lascia decidere
+  all'API. Qui si rifiuta prima, perché il nome si può chiedere.
 
 Il caso tipico, dall'estratto conto alla fattura, è un nome diverso su un documento senza
 partita IVA. Quando il fornitore è un altro, `id`, indirizzo, codice fiscale e il resto non
@@ -114,7 +120,9 @@ Il `warning` raccoglie:
   poter cambiare il filtro.
 
 Dopo il PUT un errore di rilettura o di ricerca non diventa mai un fallimento: la scrittura
-c'è stata, la risposta resta `success: true` e lo dice nel `warning`.
+c'è stata, la risposta resta `success: true` e lo dice nel `warning`. Se fallisce la rilettura
+non esiste un valore riletto: ogni voce di `changes` porta `old` e `requested`, il valore
+inviato, senza `new`.
 
 ## Che cosa si sa dell'API
 
@@ -164,18 +172,19 @@ Ogni test di scrittura controlla anche il corpo inviato, non solo la risposta.
 
 - Solo numero: fornitore, rate e tipo inviati come salvati, righe non inviate.
 - Ogni riga della tabella del fornitore, più i campi rimossi in risposta.
-- Confronto delle partite IVA con spazi, minuscole e prefisso (`DE123` con `123` e con `FR123`);
-  confronto dei nomi con maiuscole e punteggiatura.
+- Confronto delle partite IVA con spazi, minuscole, punteggiatura e prefisso (`DE123` con `123` e
+  con `FR123`); confronto dei nomi con maiuscole e punteggiatura.
 - `passive_credit_note` conserva il tipo; rata pagata conserva stato, data e conto; una rata
   `reversed` resta tale.
 - Rifiuti senza scrittura: nessun campo, valore vuoto, `e_invoice` vero o assente, `locked`.
 - `e_invoice: false` esplicito, con `locked` assente: la scrittura parte.
-- Valori uguali: nessuna scrittura.
+- Valori uguali: nessuna scrittura. `SRL` corretto in `S.r.l.`: la scrittura parte.
 - PUT che fallisce (`ApiException`): errore, nessuna rilettura.
 - Doppioni: il documento stesso non viene segnalato; con apostrofo, `\` o caratteri di controllo
   nel numero la ricerca non parte.
 - `warning`: righe sparite, importo cambiato, vecchio fornitore rimasto, allegato perso,
-  doppione, rilettura fallita, ricerca fallita.
+  doppione, ricerca fallita.
+- Rilettura fallita: `success: true`, `warning`, `requested` al posto di `new`.
 
 ## File toccati
 

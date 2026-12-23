@@ -147,11 +147,12 @@ originale. Un TD17 non precede la fattura che integra, quindi la lettura è comp
 cresce negli anni. Il filtro è quello per data che il server usa già.
 
 - È un duplicato se coincidono numero originale, fornitore e segno dell'imponibile, e le
-  due date originali distano meno di 180 giorni. Il segno distingue una fattura da una nota
-  di credito che, in una serie separata, porta lo stesso numero. Due fatture con lo stesso numero in anni consecutivi, di un
-  fornitore che ricomincia la numerazione a gennaio, distano circa un anno. La data della
-  fattura e quella dell'addebito distano pochi giorni, anche a cavallo di fine anno: un
-  confronto per anno le tratterebbe come due fatture diverse.
+  due date originali distano meno di 180 giorni. Il segno distingue una fattura da una
+  nota di credito che, in una serie separata, porta lo stesso numero. Due fatture con lo
+  stesso numero in anni consecutivi, di un fornitore che ricomincia la numerazione a
+  gennaio, distano circa un anno. La data della fattura e quella dell'addebito distano
+  pochi giorni, anche a cavallo di fine anno: un confronto per anno le tratterebbe come
+  due fatture diverse.
 - Il fornitore è lo stesso se coincide uno tra id, partita IVA e nome. Numero e nome si
   confrontano senza spazi ai bordi e maiuscole.
 - Se l'autofattura trovata non riporta la data originale, conta come duplicato. Nel dubbio

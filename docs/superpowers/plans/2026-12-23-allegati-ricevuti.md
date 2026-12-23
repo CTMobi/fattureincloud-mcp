@@ -12,7 +12,7 @@
 
 ## Global Constraints
 
-- Il codice parte dopo il merge della PR della issue 22 (#30), da un ramo nuovo su `main-ctmobi` aggiornato. Il piano è stato provato sul suo codice a `7a4f25b`: se è cambiato, valgono i nomi delle funzioni, non le righe.
+- Il codice parte da un ramo nuovo su `main-ctmobi` aggiornato, che contiene già quello della issue 22 (#30, unita in `227a59d`). Il piano è stato provato su quel codice.
 - Repository pubblico: niente nomi di fornitori, importi, id, percorsi personali o dati reali in codice, test, documenti, commit, PR e issue.
 - Il token FIC non si chiede e non si scrive in chat. Ogni scrittura vera la lancia l'utente nel suo terminale, una alla volta. Il connettore FattureInCloud della sessione non si usa per provare il codice.
 - Senza `attachment_path` il corpo e le chiamate a FIC restano quelli di oggi.
@@ -26,7 +26,7 @@
 - **Il rifiuto per i documenti dello SDI** in `update_received_document` oggi parla solo di numero e fornitore: si aggiunge l'allegato.
 - **`replace_attachment` vale solo se è `true`** (`is True`): un testo come `"false"` non deve sostituire nulla.
 - **Una sola frase per il percorso esterno:** la ricevono anche i percorsi che non si riescono a risolvere (byte nullo, collegamenti in cerchio sulle versioni di Python che danno errore).
-- **Prova vera su una spesa finta** creata con il nuovo argomento, invece che su una spesa esistente come dice la spec. Copre il caso d'uso principale, cioè la creazione, e non tocca documenti veri. È il metodo usato per la issue 22, che ha già mostrato che un PUT parziale lascia intatti riga, rata e allegato.
+- **Prova vera su due spese finte**, così non si toccano documenti veri. Una la crea il tool con l'allegato: è il caso d'uso principale, che la spec non provava. L'altra la inserisce l'utente dal pannello con una riga e una rata pagata, come chiede la spec, e su quella si allega e si sostituisce.
 
 ## Fatti da conoscere
 
@@ -164,10 +164,11 @@ def test_manifest_passes_one_optional_folder():
 - [ ] **Step 2: Eseguirli.** Atteso: FAIL, `_read_attachment` non esiste.
 
 - [ ] **Step 3: Implementare `_read_attachment(path)` in `server.py`**, con le costanti e `ATTACHMENTS_DIR = os.getenv("FIC_ATTACHMENTS_DIR", "")`. Controlli nell'ordine della spec. Scelte che i test da soli non dicono:
-  - `os.path.expanduser` sulla cartella e sull'argomento: non solleva mai, a differenza di `Path.expanduser`;
+  - un argomento che non è una stringa, o è vuoto, si rifiuta prima di ogni altra operazione sul percorso;
+  - `os.path.expanduser` sulla cartella e sull'argomento: su una stringa non solleva mai, a differenza di `Path.expanduser`;
   - `(folder / argomento).resolve()`: un percorso assoluto sostituisce la cartella, quindi nome, percorso relativo e assoluto passano dalla stessa riga;
   - `OSError`, `RuntimeError` e `ValueError` nella risoluzione valgono come "fuori";
-  - `is_file()` prima di `open("rb")`, perché aprire una pipe bloccherebbe il server; poi una sola `read(MAX_ATTACHMENT_BYTES + 1)`, e dimensione e `%PDF` si guardano su quei byte;
+  - `is_file()` sul file risolto e poi il suo metodo `open("rb")`, non la funzione `open()`: è quello che il test sostituisce. L'ordine conta, perché aprire una pipe bloccherebbe il server. Una sola `read(MAX_ATTACHMENT_BYTES + 1)`, e dimensione e `%PDF` si guardano su quei byte;
   - il messaggio a funzione spenta nomina sia l'impostazione "Attachments folder" sia `FIC_ATTACHMENTS_DIR`.
 
 - [ ] **Step 4: Aggiungere l'impostazione.** In `manifest.json` la voce `env` e, prima di `update_check`:
@@ -233,6 +234,8 @@ def _create(server, fic, created=None, stored=None, **arguments):
 ```python
 def test_upload_sends_name_and_content(server_module):
     # il metodo vero dell'SDK: con i soli byte il nome partirebbe senza estensione
+    # call_api(method, url, header_params, body, post_params): param_serialize ha già unito
+    # filename e file in post_params
     client = server_module.received_api.api_client
     with patch.object(client, "call_api", side_effect=ApiException(status=422, reason="No")) as call:
         token, error = server_module._upload_attachment(("a.pdf", PDF))
@@ -293,7 +296,7 @@ def _update(server, fic, before, after=None, put_error=None, **arguments):
 | --- | --- | --- |
 | `test_update_attaches_the_file_alone` | nessun altro campo | `changes == {}`, `attachment is True`, nessun `warning`; nel corpo token, `entity.id` e rata salvati, senza `invoice_number` né `items_list` |
 | `test_update_attaches_the_file_with_a_number` | anche `invoice_number` | numero e token nello stesso PUT, `changes` con il numero |
-| `test_update_refuses_without_uploading` | allegato presente; `e_invoice` `True` e poi `None`, con `replace_attachment` | errore con `replace_attachment`, `SDI`, `e_invoice`; né caricamento né PUT |
+| `test_update_refuses_without_uploading` | allegato presente, senza `replace_attachment` e con il testo `"false"`; `e_invoice` `True` e poi `None`, con `replace_attachment: true` | errore con `replace_attachment` nei primi due casi, poi `SDI`, `e_invoice`; né caricamento né PUT |
 | `test_update_refuses_before_any_call` | file assente; `replace_attachment` senza file; nessun campo | `fic.method_calls` vuoto |
 | `test_update_replaces_the_attachment` | con `replace_attachment`: indirizzo nuovo; identico; nessun allegato prima | `attachment is True`; `rimasto quello di prima` nel `warning` solo nel secondo caso |
 | `test_update_without_a_confirmed_attachment` | rilettura senza allegato; rilettura che solleva | `success is True`, `attachment` `False` e poi `None`, `warning` presente |
@@ -331,7 +334,7 @@ def _update(server, fic, before, after=None, put_error=None, **arguments):
 
 ### Task 5: prova vera, prima del merge
 
-La lancia l'utente nel suo terminale, dal checkout del ramo, con `FIC_ACCESS_TOKEN` e `FIC_COMPANY_ID` nell'ambiente. Due scritture su una spesa finta, che poi cancella dal pannello. Al posto di `ID` va l'`id` risposto dalla creazione; non si riporta in chat né nel repository.
+La lancia l'utente nel suo terminale, dal checkout del ramo, con `FIC_ACCESS_TOKEN` e `FIC_COMPANY_ID` nell'ambiente. Tre scritture su due spese finte, che poi cancella dal pannello. Gli `id` non si riportano in chat né nel repository.
 
 - [ ] **Step 1: Preparare** una cartella con due PDF qualsiasi, diversi tra loro e che non siano fatture vere, `prova-1.pdf` e `prova-2.pdf`:
 
@@ -341,13 +344,27 @@ prova() { uv run --frozen python -c 'import asyncio, json, sys, server
 print(asyncio.run(server.call_tool(sys.argv[1], json.loads(sys.argv[2])))[0].text)' "$@"; }
 ```
 
-- [ ] **Step 2: Creare la spesa con l'allegato.** Atteso: `attachment: true`, nessun `warning`; dal pannello si apre `prova-1.pdf`.
+- [ ] **Step 2: Creare una spesa con l'allegato**, già pagata. Al posto di `CONTO` un nome da `prova list_payment_accounts '{}'`. Atteso: `attachment: true`, rata `paid` con quel conto, nessun `warning`; dal pannello si apre `prova-1.pdf`.
 
 ```bash
-prova create_received_document '{"supplier_name": "Prova allegati", "amount_net": 1, "attachment_path": "prova-1.pdf"}'
+prova create_received_document '{"supplier_name": "Prova allegati", "amount_net": 1, "paid_date": "2026-01-10", "payment_account": "CONTO", "attachment_path": "prova-1.pdf"}'
 ```
 
-- [ ] **Step 3: Guardare se l'indirizzo cambia da solo** (sola lettura, non lo stampa):
+- [ ] **Step 3: Allegare a una spesa già registrata.** L'utente ne inserisce una dal pannello, con almeno una riga e una rata pagata da un conto, senza allegato. `ID` è il suo. Prima si controlla che sia adatta, in sola lettura: atteso `righe 1 | rate pagate 1 | allegato False`, o più righe e rate. Con zero righe o zero rate pagate la prova non vale.
+
+```bash
+uv run --frozen python -c 'import sys, server
+d = server.received_api.get_received_document(company_id=server.COMPANY_ID, document_id=int(sys.argv[1]), fieldset="detailed").data
+print("righe", len(d.items_list or []), "| rate pagate", sum(p.paid_date is not None for p in d.payments_list or []), "| allegato", bool(d.attachment_url))' ID
+```
+
+```bash
+prova update_received_document '{"document_id": ID, "attachment_path": "prova-1.pdf"}'
+```
+
+  Atteso: `attachment: true`, nessun `warning`. Il tool confronta da solo righe, rate, conto, data e importi prima e dopo il PUT, e nel `warning` elenca ciò che è cambiato (issue 8). Gli stessi dati si guardano nel pannello.
+
+- [ ] **Step 4: Sostituire.** Prima si guarda se l'indirizzo cambia da solo, in sola lettura e senza stamparlo:
 
 ```bash
 uv run --frozen python -c 'import sys, server
@@ -355,18 +372,19 @@ u = [server.received_api.get_received_document(company_id=server.COMPANY_ID, doc
 print("stesso indirizzo in due letture:", u[0] == u[1])' ID
 ```
 
-- [ ] **Step 4: Sostituire.** Prima lo stesso comando senza `replace_attachment`: atteso un rifiuto, nessuna scrittura. Poi:
+  Poi il comando qui sotto senza `replace_attachment`: atteso un rifiuto, nessuna scrittura. Infine:
 
 ```bash
 prova update_received_document '{"document_id": ID, "attachment_path": "prova-2.pdf", "replace_attachment": true}'
 ```
 
-  Atteso: `attachment: true`, nessun `warning`; nel pannello c'è solo `prova-2.pdf`.
+  Atteso: come allo step 3, e nel pannello c'è solo `prova-2.pdf`.
 
 - [ ] **Step 5: Decidere sull'esito**
+  - Righe, rate, conto, data o importi cambiati: fermarsi e rivedere il corpo del PUT con l'utente.
   - Il `warning` "rimasto quello di prima" compare anche se il file è cambiato: si toglie, con il suo test.
   - Il pannello mostra ancora `prova-1.pdf`, o entrambi: fermarsi e rivedere `replace_attachment` con l'utente.
   - Due letture danno indirizzi diversi: quel `warning` non può mai comparire. Si toglie.
 
-- [ ] **Step 6: Scrivere l'esito** nella spec, in `.claude/rules/fic-api.md` e nelle issue 8 e 28, senza dati del documento. L'utente cancella la spesa finta dal pannello.
+- [ ] **Step 6: Scrivere l'esito** nella spec, in `.claude/rules/fic-api.md` e nelle issue 8 e 28, senza dati del documento. L'utente cancella le due spese finte dal pannello.
 - [ ] **Step 7: Commit** — `docs: esito della prova vera sugli allegati (#28)`

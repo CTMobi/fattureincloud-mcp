@@ -9,7 +9,7 @@ MCP server (stdio) exposing the FattureInCloud (FIC) API v2 as tools. CTMobi for
 No venv is committed: run everything through `uv`. `--frozen` uses the versions pinned in `uv.lock`, the ones the bundle installs.
 
 ```bash
-# full suite, about 15 seconds
+# full suite
 uv run --frozen --with pytest pytest -q tests/
 # one topic
 uv run --frozen --with pytest pytest -q tests/test_tools_payments.py -k "installment"
@@ -24,7 +24,7 @@ uv run --frozen --with pytest pytest -q tests/test_tools_payments.py -k "install
 
 - While iterating, run the tests for what you changed. Run the full suite once at the end; it must be green before a PR. Run `build.sh` and `validate.sh` when tools, versions or dependencies change. Don't benchmark or re-run passing tests unless asked.
 - A change to what is sent to FIC (documents, payments, VAT) needs more care: a wrong body alters real accounting data. Assert the request body in a test and check the field in the official OpenAPI spec.
-- Tests mock the SDK and never call FIC. A FattureInCloud connector available in the session runs the installed release on a real account, not this checkout: don't use it to try out a change.
+- Tests mock the SDK and never call FIC. A FattureInCloud connector available in the session runs the installed release on a real account, not this checkout: don't use it to try out a change, and never write through it unless the user asks.
 - Do what was asked. If you notice other worthwhile work, list it at the end and leave it alone.
 
 ## Git and releases
@@ -47,7 +47,7 @@ uv run --frozen --with pytest pytest -q tests/test_tools_payments.py -k "install
 
 ## Architecture
 
-- Three flat modules, no package: `server.py` (everything), `cache.py`, and `update_check.py` (new-version notice from GitHub Releases). The entry point is `server:run`.
+- Three flat modules, no package: `server.py` (everything), `cache.py`, and `update_check.py` (new-version notice from GitHub Releases). A new module must be added to `py-modules` in `pyproject.toml`, or the installed package lacks it. The entry point is `server:run`.
 - `server.py` uses the **low-level** `mcp.server.Server`, not FastMCP: `list_tools()` declares every tool and `call_tool()` is one big `if name == ...` dispatch.
 - `mcp` is pinned `<2` because 2.x removed the `@list_tools()` / `@call_tool()` decorators. `fattureincloud-python-sdk` is pinned `<3` because the error path reads its exception attributes.
 - The `FIC_*` credentials are read from env **at import time**, and the SDK API clients (`issued_api`, `received_api`, `info_api`, ...) are module globals.

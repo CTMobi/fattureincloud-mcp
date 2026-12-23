@@ -1,6 +1,6 @@
 # `update_received_document`: correggere numero e fornitore di un ricevuto
 
-Design breve per la issue 22. In attesa di approvazione. Righe di codice a `4388dd3`.
+Design breve per la issue 22. In attesa di approvazione. Basato su `main-ctmobi` a `276c33e`.
 
 ## Perché
 
@@ -120,17 +120,24 @@ c'è stata, la risposta resta `success: true` e lo dice nel `warning`.
 
 ## Prova vera, prima del merge
 
+Si esegue dal checkout del branch, con le credenziali FIC nell'ambiente dell'utente. Il
+connettore della sessione non serve: usa la release installata, che non ha il nuovo tool, e
+`CLAUDE.md` vieta di provarci le modifiche.
+
 Una scrittura alla volta, ognuna confermata dall'utente, su documenti che sceglie lui:
 
 1. solo il numero, su una spesa con righe, rata pagata e possibilmente un allegato;
 2. un fornitore diverso, su una spesa il cui fornitore ha un `id`;
 3. la partita IVA mancante su un fornitore con `id`, guardando poi la sua scheda in anagrafica.
 
-Prima, in sola lettura: `e_invoice` e `locked` arrivano davvero su un documento dello SDI.
+Prima, in sola lettura: `e_invoice` e `locked` arrivano davvero su un documento dello SDI. Si
+legge con l'SDK, perché `get_received_document` non riporta quei due campi.
 L'esito va nella issue 8 e nel README, senza dati dei documenti. Se le righe si perdono o i
 fornitori si fondono, il design si rivede prima del merge.
 
 ## Test (solo mock)
+
+Ogni test di scrittura controlla anche il corpo inviato, non solo la risposta.
 
 - Solo numero: fornitore, rate e tipo inviati come salvati, righe non inviate.
 - Le quattro righe della tabella del fornitore, più i campi rimossi in risposta.

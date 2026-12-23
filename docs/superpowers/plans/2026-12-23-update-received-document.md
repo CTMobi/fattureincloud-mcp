@@ -485,10 +485,13 @@ def test_a_failed_search_is_a_warning(server_module):
     assert result["success"] is True and "doppioni" in result["warning"]
 
 
-def test_a_truncated_search_is_a_warning(server_module):
-    with patch.object(server_module, "_all_pages", return_value=([], True)):
+@pytest.mark.parametrize("found, words", [
+    ([], ["doppioni"]), ([_doc(id=50, **NUMBER)], ["doppioni", "50"]),
+])
+def test_a_truncated_search_is_a_warning(server_module, found, words):
+    with patch.object(server_module, "_all_pages", return_value=(found, True)):
         result, _ = _update(server_module, _doc(), _doc(**NUMBER), **NUMBER)
-    assert result["success"] is True and "doppioni" in result["warning"]
+    assert result["success"] is True and all(w in result["warning"] for w in words)
 
 
 def test_twins_are_searched_even_when_the_read_back_fails(server_module):
@@ -519,7 +522,7 @@ uv run --frozen --with pytest pytest -q tests/ && ./scripts/build.sh && VALIDATE
 
 - [ ] **Step 3: Prova vera, prima del merge.** Tre scritture dal checkout del branch, su documenti che l'utente sceglie tra quelli da correggere davvero. L'utente conferma e lancia ognuna; si guarda l'esito prima di passare alla successiva.
 
-  Prima di ogni scrittura si salva il documento fuori dal repository, per poter ripristinare righe e fornitore se si perdono. Il file contiene dati reali: si cancella a prova finita.
+  Prima di ogni scrittura si salva il documento fuori dal repository, per poter ripristinare righe e fornitore se si perdono. Il file contiene dati reali: si cancella a prova finita. La copia non contiene l'allegato: se c'è, prima si scarica dal pannello, e dopo si controlla lì che ci sia ancora. Se qualcosa si perde, il ripristino lo decide l'utente a partire dalla copia; non lo fa il tool.
 
 ```bash
 uv run --frozen python -c "import json, server; d = server.received_api.get_received_document(company_id=server.COMPANY_ID, document_id=ID, fieldset='detailed').data; print(json.dumps(d.to_dict(), default=str, ensure_ascii=False, indent=2))" > ~/ricevuto-ID-prima.json

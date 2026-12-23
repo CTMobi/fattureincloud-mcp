@@ -17,7 +17,7 @@ import xml.etree.ElementTree as ET
 from datetime import datetime, timedelta
 
 import fattureincloud_python_sdk as fic
-from fattureincloud_python_sdk.exceptions import ApiException
+from fattureincloud_python_sdk.exceptions import ApiException, NotFoundException
 from fattureincloud_python_sdk.api.issued_documents_api import IssuedDocumentsApi
 from fattureincloud_python_sdk.api.issued_e_invoices_api import IssuedEInvoicesApi
 from fattureincloud_python_sdk.api.received_documents_api import ReceivedDocumentsApi
@@ -523,6 +523,21 @@ def _read_e_invoice_xml(document_id):
         "taxable": round(sum(float(n.text) for n in root.iterfind(
             ".//{*}DatiRiepilogo/{*}ImponibileImporto")), 2),
     }
+
+
+def _rejection_reason(document_id):
+    """Why the SDI or the client refused a document, or None when FIC has no
+    reason: the document has just been read, so a 404 is about the reason."""
+    try:
+        reason = einvoice_api.get_e_invoice_rejection_reason(
+            company_id=COMPANY_ID, document_id=document_id).data
+    except NotFoundException:
+        return None
+    if reason is None:
+        return None
+    fields = reason.to_dict()
+    return {k: str(fields[k]) if fields.get(k) else None
+            for k in ("code", "reason", "solution", "date")}
 
 
 def _ei_general_data(doc):
@@ -1129,7 +1144,7 @@ async def list_tools():
         ),
         Tool(
             name="get_invoice_status",
-            description="Controlla stato e-invoice/SDI di un documento",
+            description="Controlla stato e-invoice/SDI di un documento. Se è stato scartato, rifiutato o l'invio è andato in errore riporta rejection_reason (codice, motivo, soluzione, data), null se FattureInCloud non ha un motivo; un warning dice che la lettura del motivo non è riuscita.",
             inputSchema={
                 "type": "object",
                 "properties": {
@@ -2037,9 +2052,18 @@ async def call_tool(name: str, arguments: dict) -> list[TextContent]:
             ei_status = d.get("ei_status")
             status_map = {
                 None: "Bozza (non inviata)", "not_sent": "Bozza (non inviata)",
-                "pending": "In attesa di invio", "sent": "Inviata, in attesa di risposta SDI",
+                "missing": "Fattura elettronica assente",
+                "pending": "In attesa di invio", "sent": "Inviata allo SDI",
+                "attempt": "Invio in corso: può richiedere fino a 2 ore",
+                "processing": "In consegna al destinatario da parte dello SDI",
+                "error": "Errore durante l'invio: da reinviare",
+                "discarded": "Scartata dallo SDI: da correggere e reinviare",
                 "delivered": "Consegnata al destinatario", "accepted": "Accettata",
-                "rejected": "Rifiutata", "not_delivered": "Non consegnata (messa a disposizione)"
+                "rejected": "Rifiutata dal cliente: da correggere",
+                "not_delivered": "Non consegnata (messa a disposizione)",
+                "no_response": "Nessuna risposta del cliente entro i termini",
+                "manual_accepted": "Accettata (registrata a mano)",
+                "manual_rejected": "Rifiutata (registrata a mano)"
             }
             result = {
                 "id": d.get("id"), "number": d.get("number"),
@@ -2048,6 +2072,12 @@ async def call_tool(name: str, arguments: dict) -> list[TextContent]:
                 "ei_status_description": status_map.get(ei_status, ei_status),
                 "date": str(d.get("date", ""))
             }
+            if ei_status in ("discarded", "rejected", "error"):
+                try:
+                    result["rejection_reason"] = _rejection_reason(doc_id)
+                except Exception as e:
+                    result["warning"] = ("Motivo dello scarto non letto "
+                                         f"({type(e).__name__}): lo stato è corretto, riprova per il motivo.")
             return [TextContent(type="text", text=json.dumps(result, indent=2, ensure_ascii=False))]
 
         elif name == "send_email":

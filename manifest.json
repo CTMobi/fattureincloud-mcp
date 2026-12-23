@@ -96,7 +96,7 @@
     {"name": "duplicate_invoice", "description": "Duplicate an invoice with a new date, optional payment-days override, and optional description text replacements. Invoices only: copying a proforma means convert_proforma_to_invoice with keep_proforma."},
     {"name": "delete_invoice", "description": "Delete a draft document. Irreversible."},
     {"name": "send_to_sdi", "description": "Verify the e-invoice XML, then send an invoice, credit note or self-invoice to the Italian Sistema di Interscambio (SDI). Irreversible."},
-    {"name": "get_invoice_status", "description": "Read the e-invoice / SDI status of a document."},
+    {"name": "get_invoice_status", "description": "Read the e-invoice / SDI status of a document, with the reason when it was refused."},
     {"name": "send_email", "description": "Send a courtesy copy of a document by email. Requires the FIC_SENDER_EMAIL env var."},
     {"name": "list_received_documents", "description": "List received (supplier) documents — expenses or received credit notes — for a year, with optional month and free-text query, with payment status per document."},
     {"name": "get_situation", "description": "Yearly financial dashboard: net revenue (invoices minus credit notes), collected, outstanding, costs, margin. Optional client filter. Reads at most 10 pages per list; past that the answer is flagged partial."},

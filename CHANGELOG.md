@@ -2,8 +2,10 @@
 
 ## Unreleased
 
+- NEW: `get_invoice_status` reports `rejection_reason` (`code`, `reason`, `solution`, `date`) for a document in status `discarded`, `rejected` or `error`. It is `null` when FattureInCloud has none; when the reason cannot be read a `warning` says so and the status is still reported.
 - CHANGE: `send_to_sdi` verifies the e-invoice XML before sending, for every document. An invalid XML is refused with its errors in `xml_errors`; when the check gives no answer nothing is sent, so an outage of the check stops every invoice until it is retried. On a self-invoice it also reads the XML and refuses a TD01, a code or an original invoice different from the stored ones, and a TD17 that names no original invoice.
 - FIX: `send_to_sdi` resends a document in status `discarded` or `error`. It refused both as already sent, although the spec describes them as to be sent again.
+- FIX: `get_invoice_status` describes all fourteen SDI statuses of the spec. Eight of them, `discarded` included, came back as the bare code, and `sent` promised an SDI answer that may never come.
 
 ## v2.3.0
 

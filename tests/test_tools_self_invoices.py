@@ -189,3 +189,59 @@ def test_send_to_sdi_sends_a_coherent_self_invoice(server_module, doc, xml):
     send.assert_called_once()
 
 
+
+
+SPEC_STATUSES = ["attempt", "missing", "not_sent", "sent", "pending", "processing", "error",
+                 "discarded", "not_delivered", "accepted", "rejected", "no_response",
+                 "manual_accepted", "manual_rejected"]
+
+
+def _status(server, status, reason=None):
+    kwargs = {"side_effect": reason} if isinstance(reason, Exception) else {"return_value": reason}
+    with patch.object(server.issued_api, "get_issued_document",
+                      return_value=_doc_response(_self_doc(ei_status=status))), \
+         patch.object(server.einvoice_api, "get_e_invoice_rejection_reason", **kwargs) as read:
+        out = _run(server.call_tool("get_invoice_status", {"document_id": 42}))
+    return json.loads(out[0].text), read
+
+
+REASON = GetEInvoiceRejectionReasonResponse.from_dict({"data": {
+    "code": "00404", "reason": "Fattura duplicata", "solution": "Correggere il numero",
+    "ei_status": "discarded", "date": "2026-03-21T10:00:00Z"}})
+
+
+@pytest.mark.parametrize("status", SPEC_STATUSES)
+def test_every_status_has_a_description(server_module, status):
+    payload, _ = _status(server_module, status, REASON)
+    assert payload["ei_status_description"] != status
+
+
+def test_sent_does_not_promise_an_answer(server_module):
+    payload, read = _status(server_module, "sent")
+    assert payload["ei_status_description"] == "Inviata allo SDI"
+    assert "rejection_reason" not in payload
+    read.assert_not_called()
+
+
+@pytest.mark.parametrize("status", ["discarded", "rejected", "error"])
+def test_a_refused_document_carries_the_reason(server_module, status):
+    payload, _ = _status(server_module, status, REASON)
+    assert payload["rejection_reason"]["code"] == "00404"
+    assert payload["rejection_reason"]["reason"] == "Fattura duplicata"
+    assert payload["rejection_reason"]["solution"] == "Correggere il numero"
+    assert payload["rejection_reason"]["date"].startswith("2026-03-21")
+
+
+def test_an_unreadable_reason_does_not_hide_the_status(server_module):
+    payload, _ = _status(server_module, "discarded", ServiceException(status=503))
+    assert payload["ei_status"] == "discarded" and payload["warning"]
+    assert "rejection_reason" not in payload
+
+
+@pytest.mark.parametrize("reason", [
+    NotFoundException(status=404), GetEInvoiceRejectionReasonResponse(data=None)])
+def test_a_missing_reason_is_not_a_failed_read(server_module, reason):
+    payload, _ = _status(server_module, "error", reason)
+    assert payload["rejection_reason"] is None and "warning" not in payload
+
+

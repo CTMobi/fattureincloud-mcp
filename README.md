@@ -31,7 +31,7 @@ MCP server that connects Claude (Desktop, Code, or any MCP client) to **FattureI
 | `duplicate_invoice` | Duplicate an invoice with a new date (optional `revenue_center`) |
 | `delete_invoice` | Delete a draft document |
 | `send_to_sdi` | Send an invoice, credit note or self-invoice to the Italian e-invoice system (SDI), only after its XML passes the check. Also resends a discarded one |
-| `get_invoice_status` | E-invoice status for a document |
+| `get_invoice_status` | E-invoice status for a document, with the reason when it was discarded, rejected or failed |
 | `send_email` | Send a courtesy copy by email |
 | `list_received_documents` | List supplier documents (one page of 100, see `truncated` and `page`; exposes `cost_center` when present) |
 | `get_received_document` | Full detail of a received document by ID |

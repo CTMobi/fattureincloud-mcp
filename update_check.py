@@ -17,7 +17,7 @@ import urllib.request
 
 import cache
 
-__version__ = "2.4.0"
+__version__ = "2.5.0"
 
 REPO = "CTMobi/fattureincloud-mcp"
 LATEST_URL = f"https://api.github.com/repos/{REPO}/releases/latest"

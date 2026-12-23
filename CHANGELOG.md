@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## v2.5.0
 
 - NEW: `update_received_document` corrects the supplier's invoice number, name and VAT number on a received document, without touching amounts, line items or installments. When name and VAT number show that the supplier is another company, the previous one's id, address and tax code are dropped and listed in `removed_supplier_fields`; a doubtful call is refused. Documents received through SDI and locked ones are refused. The document is read back after the write, and a `warning` reports anything that differs from the request, any other field that changed and possible duplicates.
 

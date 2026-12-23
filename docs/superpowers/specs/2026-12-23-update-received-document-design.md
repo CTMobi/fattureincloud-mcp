@@ -111,8 +111,10 @@ riletto), `removed_supplier_fields` se ce ne sono, `message` ed eventuale `warni
 Il `warning` raccoglie:
 
 - campi richiesti che il documento riletto non riporta come inviati. Numero e nome si
-  confrontano esatti. La partita IVA si confronta con le regole di sopra, perché FIC potrebbe
-  salvarla in un'altra forma; se però doveva cambiare ed è rimasta identica a prima, si segnala;
+  confrontano esatti. La partita IVA si confronta su lettere e cifre, senza distinguere le
+  maiuscole, perché FIC potrebbe salvarla in un'altra forma. Il prefisso del paese qui conta:
+  `FR123` riletto come `123` si segnala. Si segnala anche una partita IVA che doveva cambiare
+  ed è rimasta identica a prima;
 - dati del vecchio fornitore rimasti sul documento;
 - ogni altro campo diverso da prima: tipo, importi, data, descrizione, categoria, centro di
   costo, righe, rate (senza contare gli `id` delle rate e `updated_at`);
@@ -194,7 +196,8 @@ Ogni test di scrittura controlla anche il corpo inviato, non solo la risposta.
 - `warning`: righe sparite, importo cambiato, vecchio fornitore rimasto, allegato perso,
   doppione, ricerca fallita.
 - Partita IVA riletta in un'altra forma (maiuscole, spazi), o ripassata uguale a quella salvata:
-  nessun `warning`. Doveva cambiare, anche solo nella forma, ed è rimasta identica: `warning`.
+  nessun `warning`. Prefisso del paese perso (`FR123` riletto `123`): `warning`. Doveva cambiare,
+  anche solo nella forma, ed è rimasta identica: `warning`.
 - Rilettura fallita: `success: true`, `warning`, `requested` al posto di `new`.
 
 ## File toccati

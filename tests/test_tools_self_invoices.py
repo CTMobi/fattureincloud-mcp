@@ -375,9 +375,12 @@ def test_doubt_counts_as_a_duplicate(server_module):
 
 
 def test_incomplete_self_invoices_are_skipped(server_module):
-    bare = _self_doc(ei_raw=None, payments_list=None, numeration=None, entity=None,
-                     date="2026-05-01")
+    bare = _self_doc(ei_raw=None, payments_list=None, entity=None, date="2026-05-01")
     assert _duplicate(server_module, [bare]) is None
+
+
+def test_latest_numeration(server_module):
+    bare = _self_doc(numeration=None, date="2026-05-01")
     assert server_module._latest_numeration([_self_doc(), bare]) == "Autofattura"
     assert server_module._latest_numeration([bare]) is None
     # la più recente è quella con la data più alta, non con l'id più alto

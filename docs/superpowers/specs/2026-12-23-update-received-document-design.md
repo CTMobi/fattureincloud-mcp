@@ -86,7 +86,8 @@ azienda. Se cambia solo il numero, `entity` si rimanda com'è salvata.
 - **Prefisso del paese:** nelle partite IVA le due lettere iniziali si ignorano solo se mancano
   da una delle due. `DE123` e `123` coincidono, `DE123` e `FR123` no.
 - **Limite:** due aziende diverse con lo stesso nome risultano una sola, e i dati della prima
-  restano. `changes` mostra comunque la partita IVA vecchia e la nuova.
+  restano. `changes` mostra la partita IVA vecchia e la nuova, e un `warning` dice se sono rimasti
+  `id` o codice fiscale.
 - **Partita IVA salvata ma nessun nome:** un nome passato conta come diverso. Da solo è
   rifiutato, con una partita IVA diversa indica un'altra azienda: la partita IVA è l'unico dato
   da confrontare, e un rifiuto non avrebbe altro da chiedere.
@@ -123,7 +124,8 @@ Il `warning` raccoglie:
 - il paese, se la richiesta non lo portava: FIC mette "Italia", sbagliato per un fornitore estero;
 - un altro ricevuto dello stesso tipo con stesso numero e stesso fornitore, con id e data:
   può essere una doppia registrazione. La ricerca parte dopo ogni scrittura, anche se cambia
-  solo il fornitore, purché il documento abbia un numero. Si cerca con
+  solo il fornitore, purché il documento abbia un numero. Numero e fornitore sono quelli
+  riletti, o quelli inviati se la rilettura fallisce. Si cerca con
   `q=invoice_number = '…'`, il fornitore si confronta qui con le regole di sopra. Il documento
   appena corretto si esclude per `id`, perché la ricerca trova anche lui;
 - ricerca dei doppioni non riuscita, o saltata perché il numero contiene un apostrofo, `\` o,

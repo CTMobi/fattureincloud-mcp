@@ -194,7 +194,7 @@ The document is read back after the write. In the response:
 
 - `changes` has the `old` and `new` value of each corrected field, `new` being what FattureInCloud stored. If the read back fails it carries `requested` instead of `new`.
 - `removed_supplier_fields` lists the data of the previous supplier that was dropped.
-- `warning` reports what to check: a value not saved as requested, data of the previous supplier still there, any other field that changed, a lost attachment, a country nobody sent, or another received document of the same type with the same number and supplier.
+- `warning` reports what to check: a value not saved as requested, data of the previous supplier still there, any other field that changed, a lost attachment, a country nobody sent, a registry id or tax code kept although the VAT number changed (same name), or another received document of the same type with the same number and supplier.
 
 FattureInCloud does not document what a partial write leaves alone. On 2026-12-23 this was checked on a live account, with throwaway documents: a request without `items_list` left the line item as it was, and installments (one of them paid from an account), attachment and registry entry did not change either.
 

@@ -3436,11 +3436,16 @@ async def call_tool(name: str, arguments: dict) -> list[TextContent]:
 
             # the write happened: from here on nothing may report a failure
             warnings = []
+            # what the duplicates are searched with: the values sent, until the
+            # read back says what was stored
+            searched = (result["type"], data.get("invoice_number", old["invoice_number"]), entity)
             try:
                 after_doc = received_api.get_received_document(
                     company_id=COMPANY_ID, document_id=doc_id, fieldset="detailed"
                 ).data
-                new = _correctable_values(after_doc.to_dict())
+                after = after_doc.to_dict()
+                new = _correctable_values(after)
+                searched = (_enum_value(after.get("type")), new["invoice_number"], after.get("entity") or {})
                 warnings += _received_update_warnings(
                     before_doc, after_doc, entity, {f: wanted[f] for f in changed}, removed)
                 result["changes"] = {f: {"old": old[f], "new": new[f]} for f in changed}
@@ -3449,8 +3454,13 @@ async def call_tool(name: str, arguments: dict) -> list[TextContent]:
                 result["changes"] = {f: {"old": old[f], "requested": wanted[f]} for f in changed}
                 warnings.append("Modifica inviata, ma la rilettura del documento è fallita: verifica "
                                 "dal pannello FattureInCloud che cosa è stato salvato.")
-            twin_warning = _received_twin_warning(
-                doc_id, result["type"], data.get("invoice_number", old["invoice_number"]), entity)
+            old_vat, new_vat = old["supplier_vat_number"], entity.get("vat_number")
+            kept = [k for k in ("id", "tax_code") if entity.get(k)]
+            if kept and _text_key(old_vat) and not _same_vat_number(old_vat, new_vat):
+                warnings.append("La partita IVA è cambiata ma il nome no, quindi sono rimasti i dati del "
+                                f"fornitore salvato ({', '.join(kept)}): verifica che sia la stessa azienda "
+                                "e che siano ancora giusti.")
+            twin_warning = _received_twin_warning(doc_id, *searched)
             if twin_warning:
                 warnings.append(twin_warning)
             if removed:

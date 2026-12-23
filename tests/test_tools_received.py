@@ -95,7 +95,7 @@ def test_same_supplier(server_module, a, b, same):
     ({}, None, "IE0000002X", "supplier_name"),
 ])
 def test_corrected_supplier(server_module, stored, name, vat, expected):
-    entity, removed, error = server_module._corrected_supplier(stored, name, vat)
+    entity, _, error = server_module._corrected_supplier(stored, name, vat)
     if isinstance(expected, str):
         assert entity is None and expected in error
     else:
@@ -111,8 +111,8 @@ def test_corrected_supplier_lists_the_removed_fields(server_module):
 
 
 def _update(server, before, after=None, twins=(), put_error=None, **arguments):
-    """`before` e `after` sono le due letture, `twins` l'esito della ricerca dei doppioni.
-    Una lettura o una ricerca che fallisce si passa come eccezione."""
+    # `before` e `after` sono le due letture, `twins` l'esito della ricerca dei doppioni.
+    # Una lettura o una ricerca che fallisce si passa come eccezione.
     reads = [r if isinstance(r, Exception) else MagicMock(data=r) for r in (before, after or before)]
     found = twins if isinstance(twins, Exception) else [MagicMock(data=list(twins), last_page=1)]
     api = server.received_api
@@ -266,8 +266,7 @@ def test_unexpected_differences_are_reported(server_module, arguments, after, wo
 @pytest.mark.parametrize("arguments, after", [
     (NUMBER, NUMBER),
     # FIC salva la partita IVA in un'altra forma
-    ({"supplier_name": "Acme SRL", "supplier_vat_number": "it 00000000002"},
-     {"entity": {**ACME, "vat_number": "IT00000000002"}}),
+    (SUPPLIER | {"supplier_vat_number": "ie 0000002x"}, {"entity": NEW}),
     # partita IVA ripassata uguale insieme a un nome nuovo
     ({"supplier_name": "Beta", "supplier_vat_number": "IT00000000001"},
      {"entity": {**ACME, "name": "Beta"}}),
@@ -293,6 +292,27 @@ def test_a_placeholder_vat_number_is_not_reported(server_module, after):
     assert "warning" not in result
 
 
+@pytest.mark.parametrize("after", [
+    _doc(entity={**ACME, "vat_number": "IT00000000002"}), ApiException(status=500)])
+def test_kept_supplier_data_is_reported_when_only_the_vat_number_changes(server_module, after):
+    result, api = _update(server_module, _doc(), after, supplier_name="Acme S.r.l.",
+                          supplier_vat_number="IT00000000002")
+    assert _sent(api)["entity"]["tax_code"] == ACME["tax_code"]
+    assert "id, tax_code" in result["warning"] and "stessa azienda" in result["warning"]
+
+
+@pytest.mark.parametrize("stored, vat", [
+    (NO_VAT, "IT00000000001"),             # mancava: non ne contraddice un'altra
+    (ACME, "00000000001"),                 # la stessa, senza prefisso
+    ({"name": "Acme SRL", "vat_number": "IT1"}, "IT2"),  # niente da conservare
+])
+def test_kept_supplier_data_is_not_reported_when_nothing_contradicts_it(server_module, stored, vat):
+    after = _doc(entity={**stored, "vat_number": vat})
+    result, _ = _update(server_module, _doc(entity=stored), after,
+                        supplier_name="Acme SRL", supplier_vat_number=vat)
+    assert result["success"] is True and "warning" not in result
+
+
 @pytest.mark.parametrize("old_country", ["Irlanda", "Italia", None])
 def test_a_country_nobody_sent_is_reported_on_its_own(server_module, old_country):
     """Se il PUT non porta il paese, FIC mette "Italia": non è un dato del vecchio fornitore."""
@@ -315,6 +335,14 @@ def test_a_twin_is_reported_even_when_only_the_supplier_changes(server_module):
     assert "99" not in result["warning"]
     kwargs = api.search.call_args.kwargs
     assert kwargs["q"] == "invoice_number = 'OLD-1'" and kwargs["type"] == "expense"
+
+
+def test_twins_are_searched_with_what_was_stored(server_module):
+    stored = {"invoice_number": "FT-1/2026", "entity": {"name": "Beta Limited", "vat_number": "IE9"}}
+    result, api = _update(server_module, _doc(), _doc(**stored), twins=[_doc(id=50, **stored)],
+                          **NUMBER, **SUPPLIER)
+    assert api.search.call_args.kwargs["q"] == "invoice_number = 'FT-1/2026'"
+    assert "ID 50" in result["warning"]
 
 
 def test_the_same_number_from_another_supplier_is_not_a_twin(server_module):

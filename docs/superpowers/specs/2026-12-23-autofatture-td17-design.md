@@ -42,7 +42,7 @@ del giro:
   che non genera addebiti: prima si registra la spesa con `create_received_document` e
   `paid_date`, senza `payment_account`. Così resta tracciata e non compare come debito.
   L'importo da registrare è una scelta contabile, di solito quello della fattura; se è
-  diverso dall'imponibile si passa `amount_net`.
+  diverso dall'imponibile, si passa `amount_net` a `create_self_invoice`.
 - Correggere numero o fornitore di una spesa già registrata: è la issue 22, un tool a sé.
 - Tool per l'anagrafica fornitori.
 - Operazioni su liste di documenti.

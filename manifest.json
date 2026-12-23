@@ -95,7 +95,7 @@
     {"name": "update_document", "description": "Partial update of a draft document (invoice / credit note / proforma). Only fields passed are changed. Fails if the document was already sent to SDI, or if the edit would rewrite the payment schedule: documents with several installments, or with a registered payment whose total would change."},
     {"name": "duplicate_invoice", "description": "Duplicate an invoice with a new date, optional payment-days override, and optional description text replacements. Invoices only: copying a proforma means convert_proforma_to_invoice with keep_proforma."},
     {"name": "delete_invoice", "description": "Delete a draft document. Irreversible."},
-    {"name": "send_to_sdi", "description": "Send an invoice or credit note to the Italian Sistema di Interscambio (SDI). Irreversible."},
+    {"name": "send_to_sdi", "description": "Verify the e-invoice XML, then send an invoice, credit note or self-invoice to the Italian Sistema di Interscambio (SDI). Irreversible."},
     {"name": "get_invoice_status", "description": "Read the e-invoice / SDI status of a document."},
     {"name": "send_email", "description": "Send a courtesy copy of a document by email. Requires the FIC_SENDER_EMAIL env var."},
     {"name": "list_received_documents", "description": "List received (supplier) documents — expenses or received credit notes — for a year, with optional month and free-text query, with payment status per document."},

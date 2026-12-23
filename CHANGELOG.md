@@ -1,5 +1,10 @@
 # Changelog
 
+## Unreleased
+
+- CHANGE: `send_to_sdi` verifies the e-invoice XML before sending, for every document. An invalid XML is refused with its errors in `xml_errors`; when the check gives no answer nothing is sent, so an outage of the check stops every invoice until it is retried. On a self-invoice it also reads the XML and refuses a TD01, a code or an original invoice different from the stored ones, and a TD17 that names no original invoice.
+- FIX: `send_to_sdi` resends a document in status `discarded` or `error`. It refused both as already sent, although the spec describes them as to be sent again.
+
 ## v2.3.0
 
 - NEW: `create_received_document` takes an optional `invoice_number`, the supplier's own invoice number, sent as given except for leading and trailing whitespace. An empty or non-string value is refused before any write. The response reports `number` as FattureInCloud stored it, not as it was sent.

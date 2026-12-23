@@ -13,6 +13,7 @@ import json
 import os
 import sys
 import traceback
+import xml.etree.ElementTree as ET
 from datetime import datetime, timedelta
 
 import fattureincloud_python_sdk as fic
@@ -471,6 +472,94 @@ def _ei_data_of(doc, default_payment_method=None):
     if payment_method:
         ei_data["payment_method"] = payment_method
     return ei_data
+
+
+def _verify_e_invoice(document_id):
+    """FIC's own check of the e-invoice XML. Returns (valid, errors): True;
+    False with what to correct; None, with the reason, when there is no
+    verdict. Never raises: a caller that has just created the document must
+    still report it."""
+    try:
+        response = einvoice_api.verify_e_invoice_xml(company_id=COMPANY_ID, document_id=document_id)
+        success = response.data.success
+    except ApiException as e:
+        if e.status == 422:
+            return False, _xml_errors_of(e)
+        return None, [" ".join(str(x) for x in (type(e).__name__, e.status, e.reason) if x)]
+    except Exception as e:
+        return None, [f"{type(e).__name__}: {e}"]
+    if success is True:
+        return True, []
+    if success is False:
+        return False, ["FattureInCloud segnala un XML non valido, senza dettagli."]
+    return None, ["La verifica ha risposto senza un esito."]
+
+
+def _xml_errors_of(refusal):
+    """Errors carried by a 422 of the XML check. The spec declares two places
+    for them, `error.validation_result` and `extra`."""
+    data = getattr(refusal, "data", None)
+    error = getattr(data, "error", None)
+    errors = (getattr(getattr(error, "validation_result", None), "xml_errors", None)
+              or getattr(getattr(data, "extra", None), "errors", None))
+    return list(errors or [getattr(error, "message", None) or refusal.body or "Nessun dettaglio."])
+
+
+def _read_e_invoice_xml(document_id):
+    """What the e-invoice XML declares: document code, linked invoices as
+    (number, date) and signed taxable amount. Raises when the XML cannot be
+    downloaded or parsed."""
+    root = ET.fromstring(einvoice_api.get_e_invoice_xml(
+        company_id=COMPANY_ID, document_id=document_id))
+    # {*}: the root is namespaced, its children are not
+    references = [
+        ((n.findtext("{*}IdDocumento") or "").strip(),
+         (n.findtext("{*}Data") or "").strip()[:10] or None)
+        for n in root.iterfind(".//{*}DatiFattureCollegate")
+    ]
+    return {
+        "td_code": (root.findtext(".//{*}DatiGeneraliDocumento/{*}TipoDocumento") or "").strip() or None,
+        "references": [r for r in references if r[0]],
+        "taxable": round(sum(float(n.text) for n in root.iterfind(
+            ".//{*}DatiRiepilogo/{*}ImponibileImporto")), 2),
+    }
+
+
+def _ei_general_data(doc):
+    """`DatiGenerali` of the raw e-invoice attributes, {} when absent."""
+    node = doc.get("ei_raw")
+    for key in ("FatturaElettronicaBody", "DatiGenerali"):
+        node = node.get(key) if isinstance(node, dict) else None
+    return node if isinstance(node, dict) else {}
+
+
+def _original_references(doc):
+    """The supplier invoices a self-invoice integrates, as (number, ISO date or
+    None). The panel stores them in `ei_raw`, not in `ei_data.invoice_number`,
+    and one document can link several."""
+    linked = _ei_general_data(doc).get("DatiFattureCollegate") or []
+    return [
+        (str(r["IdDocumento"]).strip(), str(r.get("Data") or "").strip()[:10] or None)
+        for r in (linked if isinstance(linked, list) else [linked])
+        if isinstance(r, dict) and str(r.get("IdDocumento") or "").strip()
+    ]
+
+
+def _self_invoice_xml_error(doc, xml):
+    """Why a self-invoice must not be sent, or None. FIC's check looks at the
+    format: it passes a TD01, or a TD17 that names no original invoice."""
+    code = xml["td_code"]
+    stored = (_ei_general_data(doc).get("DatiGeneraliDocumento") or {}).get("TipoDocumento")
+    if code in (None, "TD01"):
+        return f"l'XML ha codice {code or 'assente'}: non è un'autofattura"
+    if stored and code != stored:
+        return f"l'XML ha codice {code}, il documento {stored}"
+    if code == "TD17" and not xml["references"]:
+        return "l'XML non riporta la fattura originale del fornitore"
+    for number, date in _original_references(doc):
+        if not any(n == number and date in (None, d) for n, d in xml["references"]):
+            return f"l'XML non riporta la fattura originale {number}{f' del {date}' if date else ''}"
+    return None
 
 
 def _gross_of(doc):
@@ -1028,7 +1117,7 @@ async def list_tools():
         ),
         Tool(
             name="send_to_sdi",
-            description="Invia fattura/NDC allo SDI. ATTENZIONE: Azione irreversibile! Chiedere SEMPRE conferma esplicita all'utente.",
+            description="Invia fattura, NDC o autofattura allo SDI. ATTENZIONE: Azione irreversibile! Chiedere SEMPRE conferma esplicita all'utente. Prima di inviare verifica l'XML: se non è valido non invia e riporta gli errori da correggere (xml_errors); se la verifica non risponde non invia, e va riprovato. Su un'autofattura controlla anche codice TD e riferimento alla fattura originale. Accetta i documenti mai inviati e quelli da reinviare (ei_status rejected, discarded, error): prima di reinviare correggi la causa, che get_invoice_status riporta.",
             inputSchema={
                 "type": "object",
                 "properties": {
@@ -1908,11 +1997,25 @@ async def call_tool(name: str, arguments: dict) -> list[TextContent]:
             )
             check_data = check.data.to_dict()
             current_status = check_data.get("ei_status")
-            if current_status and current_status not in ["null", "rejected", None, "not_sent"]:
-                return [TextContent(type="text", text=json.dumps({
-                    "success": False,
-                    "error": f"Documento già inviato o in elaborazione. Stato: {current_status}"
-                }, ensure_ascii=False))]
+            if current_status and current_status not in ["null", "not_sent", "rejected", "discarded", "error"]:
+                return _error(f"Documento già inviato o in elaborazione. Stato: {current_status}")
+            valid, xml_errors = _verify_e_invoice(doc_id)
+            if valid is None:
+                return _error("Verifica dell'XML non riuscita: non è stato inviato nulla, riprova. "
+                              f"Motivo: {'; '.join(xml_errors)}")
+            if not valid:
+                return _error("XML non valido: non è stato inviato nulla. Correggi il documento e riprova.",
+                              xml_errors=xml_errors)
+            if _enum_value(check_data.get("type")) == "self_supplier_invoice":
+                try:
+                    xml = _read_e_invoice_xml(doc_id)
+                except Exception as e:
+                    return _error("Lettura dell'XML non riuscita: non è stato inviato nulla, riprova. "
+                                  f"Motivo: {type(e).__name__}")
+                xml_error = _self_invoice_xml_error(check_data, xml)
+                if xml_error:
+                    return _error(f"Autofattura non inviata: {xml_error}. Una bozza si elimina con "
+                                  "delete_invoice e si ricrea; altrimenti si corregge dal pannello.")
             einvoice_api.send_e_invoice(
                 company_id=COMPANY_ID, document_id=doc_id,
                 send_e_invoice_request={"data": {"withholding_tax_causal": None}}

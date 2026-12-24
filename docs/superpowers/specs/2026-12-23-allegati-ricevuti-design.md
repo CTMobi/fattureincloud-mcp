@@ -89,7 +89,9 @@ Tutti prima di qualsiasi chiamata a FIC, in quest'ordine:
 Il file risolto si apre una volta sola, dopo aver visto che è un file normale: aprire una pipe
 bloccherebbe il server. Si leggono al massimo 20 MB più un byte. Dimensione e contenuto si controllano
 su quei byte, che sono anche quelli inviati, quindi il limite vale anche se il file cresce. Chi potesse
-scambiare un collegamento tra controllo e apertura ha già accesso al disco: quel caso non si copre.
+scambiare un collegamento tra controllo e apertura ha già accesso al disco: quel caso non si copre. Lo
+stesso vale, su Windows, per un collegamento già nella cartella che porta a un altro computer: il file si
+rifiuta, ma per scoprirlo il sistema si collega a quel computer.
 
 Un percorso fuori dalla cartella riceve sempre lo stesso rifiuto, che il file esista o no. Nessun
 messaggio riporta il percorso della cartella o il testo di un errore di lettura: il dettaglio va su

@@ -3552,6 +3552,7 @@ async def call_tool(name: str, arguments: dict) -> list[TextContent]:
                 data["payments_list"] = [_payment_entry(p) for p in before["payments_list"]]
             if "invoice_number" in changed:
                 data["invoice_number"] = wanted["invoice_number"]
+            limit = {"_request_timeout": ATTACHMENT_CHECK_TIMEOUT} if file else {}
             if file:
                 data["attachment_token"], upload_error = await asyncio.to_thread(_upload_attachment, file)
                 if upload_error:
@@ -3560,7 +3561,7 @@ async def call_tool(name: str, arguments: dict) -> list[TextContent]:
                 # what someone paid or attached in the meantime would be lost. A replaced
                 # file shows in updated_at: its address is temporary, it can change by itself
                 fresh = received_api.get_received_document(
-                    company_id=COMPANY_ID, document_id=doc_id, fieldset="detailed").data
+                    company_id=COMPANY_ID, document_id=doc_id, fieldset="detailed", **limit).data
                 if (fresh.to_dict() != before_doc.to_dict()
                         or bool(fresh.attachment_url) != bool(before_doc.attachment_url)):
                     return _error(f"Il documento {doc_id} è cambiato durante il caricamento del file: "
@@ -3576,7 +3577,6 @@ async def call_tool(name: str, arguments: dict) -> list[TextContent]:
             # what the duplicates are searched with: the values sent, until the
             # read back says what was stored
             searched = (data.get("invoice_number", old["invoice_number"]), entity)
-            limit = {"_request_timeout": ATTACHMENT_CHECK_TIMEOUT} if file else {}
             try:
                 after_doc = received_api.get_received_document(
                     company_id=COMPANY_ID, document_id=doc_id, fieldset="detailed", **limit

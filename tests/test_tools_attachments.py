@@ -317,8 +317,9 @@ def test_update_attaches_the_file_alone(server_module, fic):
     assert sent["attachment_token"] == UPLOADED and sent["entity"]["id"] == 7
     assert sent["payments_list"][0]["id"] == 3
     assert "invoice_number" not in sent and "items_list" not in sent
-    # after the write: a bounded read back, and no search for duplicates of a number nobody changed
-    assert fic.get_received_document.call_args.kwargs["_request_timeout"] == 5
+    # bounded from the upload on, and no search for duplicates of a number nobody changed
+    reads = [c.kwargs.get("_request_timeout") for c in fic.get_received_document.call_args_list]
+    assert reads == [None, 5, 5]
     assert not fic.list_received_documents.called
 
 

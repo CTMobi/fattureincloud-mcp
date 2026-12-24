@@ -8,6 +8,7 @@ Author: CTMobi s.r.l. (https://www.ctmobi.it) — fork of fattureincloud-mcp by 
 License: MIT
 """
 
+import asyncio
 import calendar
 import json
 import os
@@ -3403,7 +3404,9 @@ async def call_tool(name: str, arguments: dict) -> list[TextContent]:
                 body_data["rc_center"] = cost_center
 
             if file:
-                body_data["attachment_token"], upload_error = _upload_attachment(file)
+                # in a thread: a client that gives up during the upload cancels the call
+                # here, instead of having the expense created behind its back
+                body_data["attachment_token"], upload_error = await asyncio.to_thread(_upload_attachment, file)
                 if upload_error:
                     return _error(f"{upload_error} La spesa non è stata creata.")
             try:
@@ -3550,9 +3553,17 @@ async def call_tool(name: str, arguments: dict) -> list[TextContent]:
             if "invoice_number" in changed:
                 data["invoice_number"] = wanted["invoice_number"]
             if file:
-                data["attachment_token"], upload_error = _upload_attachment(file)
+                data["attachment_token"], upload_error = await asyncio.to_thread(_upload_attachment, file)
                 if upload_error:
                     return _error(f"{upload_error} Il documento non è stato modificato.")
+                # the upload can take a minute, and the PUT sends the installments back:
+                # what someone paid or attached in the meantime would be lost
+                fresh = received_api.get_received_document(
+                    company_id=COMPANY_ID, document_id=doc_id, fieldset="detailed").data
+                if (fresh.to_dict() != before_doc.to_dict()
+                        or bool(fresh.attachment_url) != bool(before_doc.attachment_url)):
+                    return _error(f"Il documento {doc_id} è cambiato durante il caricamento del file: "
+                                  "non è stato modificato. Rileggilo e riprova.")
                 result.update(attachment_name=file[0], attachment=None)
             received_api.modify_received_document(
                 company_id=COMPANY_ID, document_id=doc_id,
@@ -3564,9 +3575,10 @@ async def call_tool(name: str, arguments: dict) -> list[TextContent]:
             # what the duplicates are searched with: the values sent, until the
             # read back says what was stored
             searched = (data.get("invoice_number", old["invoice_number"]), entity)
+            limit = {"_request_timeout": ATTACHMENT_CHECK_TIMEOUT} if file else {}
             try:
                 after_doc = received_api.get_received_document(
-                    company_id=COMPANY_ID, document_id=doc_id, fieldset="detailed"
+                    company_id=COMPANY_ID, document_id=doc_id, fieldset="detailed", **limit
                 ).data
                 after = after_doc.to_dict()
                 new = _correctable_values(after)
@@ -3593,7 +3605,7 @@ async def call_tool(name: str, arguments: dict) -> list[TextContent]:
                 warnings.append("La partita IVA è cambiata ma il nome no, quindi sono rimasti i dati del "
                                 f"fornitore salvato ({', '.join(kept)}): verifica che sia la stessa azienda "
                                 "e che siano ancora giusti.")
-            twin_warning = _received_twin_warning(doc_id, result["type"], *searched)
+            twin_warning = _received_twin_warning(doc_id, result["type"], *searched) if changed else None
             if twin_warning:
                 warnings.append(twin_warning)
             if removed:
@@ -3654,7 +3666,6 @@ async def main():
 
 def run():
     """Console-script entry point: console scripts cannot await main()."""
-    import asyncio
     asyncio.run(main())
 
 

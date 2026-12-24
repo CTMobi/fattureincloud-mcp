@@ -212,6 +212,7 @@ The attachment is always optional. Without `attachment_path` both tools work as 
 - `attachment_path` is the file name, a path relative to the folder, or an absolute path inside it. Anything outside the folder is refused, symbolic links included.
 - FattureInCloud accepts `.png`, `.jpg`, `.gif`, `.pdf`, `.zip`, `.xls`, `.xlsx`, `.doc` and `.docx`. Empty files, files over 20 MB and `.pdf` files that are not PDFs are refused. The 20 MB limit is this server's own: FattureInCloud does not document one.
 - A document that already has an attachment is refused unless `replace_attachment` is `true`. This server cannot recover the file it replaces.
+- An update is refused when the document changed while the file was being uploaded, for example because someone registered a payment: read it again and retry.
 - Documents received through SDI are always refused: their attachment is the XML of the e-invoice.
 
 The document is read back after the write. `attachment` is `true` when the file is there, `false` when it is not and `null` when the check failed; `attachment_name` is the name of the file sent. A `warning` explains the last two cases: the expense is registered, so do not register it again.

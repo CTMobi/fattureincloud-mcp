@@ -5,6 +5,7 @@ import importlib
 import json
 import os
 import sys
+import threading
 from pathlib import Path
 
 import pytest
@@ -52,6 +53,32 @@ def fic(server_module):
 
 def _call(server, tool, **arguments):
     return json.loads(asyncio.run(server.call_tool(tool, arguments))[0].text)
+
+
+@pytest.mark.parametrize("tool, arguments, write", [
+    ("create_received_document", {"supplier_name": "Acme Ltd", "amount_net": 10}, "create_received_document"),
+    ("update_received_document", {"document_id": 99}, "modify_received_document"),
+])
+def test_a_call_cancelled_during_the_upload_writes_nothing(server_module, fic, tool, arguments, write):
+    """A client that gives up on a slow upload tries again: the first call must not go on."""
+    fic.get_received_document.return_value = MagicMock(data=_doc())
+    uploaded = fic.upload_received_document_attachment.return_value
+
+    async def scenario():
+        loop, over = asyncio.get_running_loop(), threading.Event()
+        call = asyncio.create_task(server_module.call_tool(tool, {**arguments, "attachment_path": "a.pdf"}))
+        call.add_done_callback(lambda _: over.set())
+
+        def slow_upload(**_):
+            loop.call_soon_threadsafe(call.cancel)
+            over.wait(1)
+            return uploaded
+
+        fic.upload_received_document_attachment.side_effect = slow_upload
+        await asyncio.wait([call])
+        return call.cancelled()
+
+    assert asyncio.run(scenario()) and not getattr(fic, write).called
 
 
 def test_reads_a_file_by_name_or_by_path(server_module, folder):
@@ -267,9 +294,11 @@ def test_create_without_a_confirmed_attachment(server_module, fic, stored, value
 
 # --- update_received_document
 
-def _update(server, fic, before, after=None, put_error=None, **arguments):
+def _update(server, fic, before, after=None, put_error=None, meanwhile=None, **arguments):
+    """`before` is read twice, around the upload: `meanwhile` is what the second read finds."""
     fic.get_received_document.side_effect = [
-        r if isinstance(r, Exception) else MagicMock(data=r) for r in (before, after or before)]
+        r if isinstance(r, Exception) else MagicMock(data=r)
+        for r in (before, meanwhile or before, after or before)]
     fic.modify_received_document.side_effect = put_error
     fic.list_received_documents.return_value = MagicMock(data=[], last_page=1)
     return _call(server, "update_received_document",
@@ -288,6 +317,19 @@ def test_update_attaches_the_file_alone(server_module, fic):
     assert sent["attachment_token"] == UPLOADED and sent["entity"]["id"] == 7
     assert sent["payments_list"][0]["id"] == 3
     assert "invoice_number" not in sent and "items_list" not in sent
+    # after the write: a bounded read back, and no search for duplicates of a number nobody changed
+    assert fic.get_received_document.call_args.kwargs["_request_timeout"] == 5
+    assert not fic.list_received_documents.called
+
+
+@pytest.mark.parametrize("meanwhile", [
+    {"attachment_url": URL},
+    {"payments_list": [{**RATE, "status": "paid", "paid_date": "2026-01-12"}]},
+])
+def test_update_refuses_a_document_changed_during_the_upload(server_module, fic, meanwhile):
+    out = _update(server_module, fic, _doc(), meanwhile=_doc(**meanwhile))
+    assert out["success"] is False and "durante il caricamento" in out["error"]
+    assert not fic.modify_received_document.called
 
 
 def test_update_attaches_the_file_with_a_number(server_module, fic):
@@ -346,4 +388,4 @@ def test_update_stops_when_the_upload_fails(server_module, fic):
 def test_update_that_fails_after_the_upload(server_module, fic):
     out = _update(server_module, fic, _doc(), put_error=ApiException(status=422, reason="No"))
     assert out["success"] is False and fic.modify_received_document.call_count == 1
-    assert fic.get_received_document.call_count == 1
+    assert fic.get_received_document.call_count == 2

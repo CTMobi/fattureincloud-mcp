@@ -102,12 +102,19 @@ stderr, come per gli altri errori locali.
 chiamare FIC, quando la cache dei centri di costo o dei conti è vuota.
 
 **Correzione:** controlli sul file, lettura del documento, rifiuti della issue 22, controllo
-dell'allegato presente, caricamento, PUT della issue 22 con in più `attachment_token`, rilettura.
+dell'allegato presente, caricamento, seconda lettura, PUT della issue 22 con in più `attachment_token`,
+rilettura.
 
 - Il file si legge nel nostro codice e si passa all'SDK come `(nome, contenuto)`. Il nome è quello del file
   risolto, lo stesso di cui si è controllata l'estensione. Con il solo contenuto
   l'SDK manda un nome senza estensione, e FIC può rispondere 422 "Extension not valid"
   ([discussione 120](https://github.com/fattureincloud/api/discussions/120), sugli emessi).
+- Il caricamento può durare fino a un minuto e gira in un thread a parte. Se il client annulla la chiamata, il
+  server si ferma lì e non scrive nulla: altrimenti la spesa nascerebbe comunque, e un nuovo tentativo la
+  registrerebbe due volte.
+- In correzione il PUT rimanda le rate lette prima. Se dopo il caricamento il documento non è più quello di
+  prima, si rifiuta senza scrivere. Resta scoperto l'istante tra la seconda lettura e il PUT, come per ogni
+  altra correzione: l'API non offre una scrittura condizionata.
 - Caricamento fallito, o risposta senza token: errore che dice che nulla è stato creato o modificato.
 - Caricamento riuscito ma scrittura fallita: errore, senza un secondo tentativo del server. Il file resta
   su FIC senza un documento, e l'API non offre un modo per toglierlo.
@@ -184,6 +191,8 @@ senza dati del documento.
 - Caricamento fallito o senza token: nessuna creazione, nessuna modifica.
 - Caricamento riuscito e scrittura fallita: errore, una sola scrittura tentata. In creazione il messaggio
   distingue un 4xx da un 5xx o da un errore di rete.
+- Chiamata annullata durante il caricamento: nessuna creazione, nessuna modifica.
+- Rate o allegato cambiati da altri durante il caricamento: rifiuto, nessuna modifica.
 - Allegato presente: rifiuto senza `replace_attachment`, sostituzione con. `replace_attachment` senza
   `attachment_path`: rifiuto. `replace_attachment` senza un allegato presente: allega, nessun `warning`.
 - `e_invoice` vero o assente: rifiuto anche con `replace_attachment`, senza caricamento.

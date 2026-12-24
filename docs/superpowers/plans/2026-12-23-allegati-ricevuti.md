@@ -350,12 +350,12 @@ print(asyncio.run(server.call_tool(sys.argv[1], json.loads(sys.argv[2])))[0].tex
 prova create_received_document '{"supplier_name": "Prova allegati", "amount_net": 1, "paid_date": "2026-01-10", "payment_account": "CONTO", "attachment_path": "prova-1.pdf"}'
 ```
 
-- [ ] **Step 3: Allegare a una spesa già registrata.** L'utente ne inserisce una dal pannello, con almeno una riga e una rata pagata da un conto, senza allegato. `ID` è il suo. Prima si controlla che sia adatta, in sola lettura: atteso `righe 1 | rate pagate 1 | allegato False`, o più righe e rate. Con zero righe o zero rate pagate la prova non vale.
+- [ ] **Step 3: Allegare a una spesa già registrata.** L'utente ne inserisce una dal pannello, con almeno una riga e una rata pagata da un conto, senza allegato. `ID` è il suo. Prima si controlla che sia adatta, in sola lettura: atteso `righe 1 | rate pagate con conto 1 | allegato False`, o più righe e rate. Con zero righe o zero rate pagate con conto la prova non vale.
 
 ```bash
 uv run --frozen python -c 'import sys, server
 d = server.received_api.get_received_document(company_id=server.COMPANY_ID, document_id=int(sys.argv[1]), fieldset="detailed").data
-print("righe", len(d.items_list or []), "| rate pagate", sum(p.paid_date is not None for p in d.payments_list or []), "| allegato", bool(d.attachment_url))' ID
+print("righe", len(d.items_list or []), "| rate pagate con conto", sum(p.paid_date is not None and p.payment_account is not None for p in d.payments_list or []), "| allegato", bool(d.attachment_url))' ID
 ```
 
 ```bash

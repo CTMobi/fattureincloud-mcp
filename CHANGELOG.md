@@ -1,5 +1,11 @@
 # Changelog
 
+## v2.6.0
+
+- NEW: `create_received_document` takes an optional `attachment_path` and uploads the supplier's original file with the expense. The file is checked before any call to FattureInCloud, and when the upload fails nothing is created. The document is then read back: `attachment` says whether the file is there, and a `warning` tells not to register the expense again when it is not.
+- NEW: `update_received_document` takes `attachment_path` too, alone or with the other corrections. A document that already has an attachment is refused unless `replace_attachment` is `true`; one received through SDI is always refused, because its attachment is the XML of the e-invoice. Nothing is written either when the document changed while the file was being uploaded.
+- NEW: "Attachments folder" setting (`FIC_ATTACHMENTS_DIR`), the only folder files are read from, subfolders included. Attachments are off until it is set. Paths outside it are refused without touching the disk, and so are links that lead out of it, empty files, files over 20 MB, the types FattureInCloud does not accept and `.pdf` files that are not PDFs.
+
 ## v2.5.0
 
 - NEW: `update_received_document` corrects the supplier's invoice number, name and VAT number on a received document, without touching amounts, line items or installments. When name and VAT number show that the supplier is another company, the previous one's id, address and tax code are dropped and listed in `removed_supplier_fields`; a doubtful call is refused. FattureInCloud sets the country to `Italia` when none is sent, and a `warning` says so. Documents received through SDI and locked ones are refused. The document is read back after the write, and a `warning` reports anything that differs from the request, any other field that changed and possible duplicates.

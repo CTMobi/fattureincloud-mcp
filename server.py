@@ -8,6 +8,7 @@ Author: CTMobi s.r.l. (https://www.ctmobi.it) — fork of fattureincloud-mcp by 
 License: MIT
 """
 
+import asyncio
 import calendar
 import json
 import os
@@ -15,6 +16,7 @@ import sys
 import traceback
 import xml.etree.ElementTree as ET
 from datetime import datetime, timedelta
+from pathlib import Path
 
 import fattureincloud_python_sdk as fic
 from fattureincloud_python_sdk.exceptions import ApiException, NotFoundException
@@ -65,12 +67,22 @@ FOREIGN_SUPPLIER_CODES = ("TD17", "TD18", "TD19", "TD28")
 # Seconds per attempt: the SDK has no limit of its own, and its HTTP client
 # tries four times, so an e-invoice check can last a minute.
 EI_CHECK_TIMEOUT = 15
+# what FIC accepts on received documents, from the official OpenAPI spec
+ATTACHMENT_EXTENSIONS = (".png", ".jpg", ".gif", ".pdf", ".zip", ".xls", ".xlsx", ".doc", ".docx")
+# FIC's own limit is not documented: this only keeps a wrong file out of memory
+MAX_ATTACHMENT_BYTES = 20 * 1024 * 1024
+ATTACHMENT_TIMEOUT = 60
+# Seconds per attempt, four attempts as above: the expense already exists, and a
+# client tired of waiting would register it again.
+ATTACHMENT_CHECK_TIMEOUT = 5
 SELF_INVOICE_PAYMENT_METHOD = "MP05"
 SELF_INVOICE_DESCRIPTION = "integrazione/autofattura per acquisto servizi dall'estero"
 
 ACCESS_TOKEN = os.getenv("FIC_ACCESS_TOKEN", "")
 COMPANY_ID = int(os.getenv("FIC_COMPANY_ID", "0"))
 SENDER_EMAIL = os.getenv("FIC_SENDER_EMAIL", "")
+# the only folder attachments are read from: empty, or not absolute, means off
+ATTACHMENTS_DIR = os.getenv("FIC_ATTACHMENTS_DIR", "")
 
 configuration = fic.Configuration()
 configuration.access_token = ACCESS_TOKEN
@@ -484,7 +496,7 @@ def _received_update_warnings(before, after, entity, wanted, removed):
     return warnings
 
 
-def _received_twin_warning(doc_id, doc_type, number, entity):
+def _received_twin_warning(doc_id, doc_type, number, entity, **limit):
     """Another received document with the same number and supplier, which may be
     the same invoice recorded twice. It runs after the write, so it never raises."""
     if not number:
@@ -497,7 +509,7 @@ def _received_twin_warning(doc_id, doc_type, number, entity):
     try:
         docs, truncated = _all_pages(
             received_api.list_received_documents, company_id=COMPANY_ID, type=doc_type,
-            q=f"invoice_number = '{number}'", fieldset="detailed")
+            q=f"invoice_number = '{number}'", fieldset="detailed", **limit)
         found = [d.to_dict() for d in docs]
         twins = [f"ID {d.get('id')} del {d.get('date')}" for d in found
                  if d.get("id") != doc_id and _same_text(d.get("invoice_number"), number)
@@ -686,6 +698,66 @@ def _failure_reason(e):
         print("".join(traceback.format_exception(e)), file=sys.stderr)
         return f"{type(e).__name__}, il dettaglio è nel log del server"
     return " ".join(str(x) for x in (type(e).__name__, e.status, e.reason, e.body or e.data) if x)
+
+
+def _read_attachment(path):
+    """The file to attach, as ((name, content), error). The path comes from a
+    tool call, so only files inside ATTACHMENTS_DIR are read, once symlinks and
+    `..` are resolved. No message carries a local path."""
+    folder = os.path.expanduser(ATTACHMENTS_DIR)
+    # Claude Desktop leaves "${user_config...}" here when the field is empty
+    if not os.path.isabs(folder):
+        return None, ("Allegati non attivi: imposta la cartella delle fatture nelle impostazioni "
+                      "dell'estensione (Attachments folder) o in FIC_ATTACHMENTS_DIR.")
+    root = Path(folder).resolve()
+    if not root.is_dir():
+        return None, "La cartella degli allegati impostata non esiste."
+    if not isinstance(path, str) or not path.strip():
+        return None, "attachment_path non valido: serve il nome di un file nella cartella degli allegati."
+    target = root / os.path.expanduser(path)
+    text = Path(os.path.normpath(target))
+    # on the text first: on Windows, resolving \\host\share already logs in to that host.
+    # Only for this check: normpath would send `link/..` to another folder
+    inside = text.is_relative_to(root) or text.is_relative_to(os.path.normpath(folder))
+    if inside:
+        try:
+            target = target.resolve()
+            inside = target.is_relative_to(root)
+        except (OSError, RuntimeError, ValueError):
+            inside = False
+    if not inside:
+        return None, "attachment_path è fuori dalla cartella degli allegati: sposta lì il file."
+    if target.suffix.lower() not in ATTACHMENT_EXTENSIONS:
+        return None, f"Tipo di file non accettato: FattureInCloud accetta {', '.join(ATTACHMENT_EXTENSIONS)}."
+    try:
+        # before the open: opening a pipe would block the server
+        if not target.is_file():
+            return None, "Il file da allegare non c'è nella cartella degli allegati."
+        with target.open("rb") as f:
+            content = f.read(MAX_ATTACHMENT_BYTES + 1)
+    except OSError as e:
+        return None, f"Il file da allegare non si può leggere ({_failure_reason(e)})."
+    if not content:
+        return None, "Il file da allegare è vuoto."
+    if len(content) > MAX_ATTACHMENT_BYTES:
+        return None, f"Il file da allegare supera {MAX_ATTACHMENT_BYTES // 1024 ** 2} MB."
+    # some programs write a few bytes before the header
+    if target.suffix.lower() == ".pdf" and b"%PDF" not in content[:1024]:
+        return None, "Il file da allegare ha estensione .pdf ma non è un PDF."
+    return (target.name, content), None
+
+
+def _upload_attachment(file):
+    """Uploads (name, content) and returns (token, error). The name travels with
+    the content: without its extension FIC refuses the file."""
+    try:
+        response = received_api.upload_received_document_attachment(
+            company_id=COMPANY_ID, filename=file[0], attachment=file,
+            _request_timeout=ATTACHMENT_TIMEOUT)
+        token = response.data.attachment_token
+    except Exception as e:
+        return None, f"Caricamento dell'allegato non riuscito ({_failure_reason(e)})."
+    return (token, None) if token else (None, "FattureInCloud non ha confermato il caricamento dell'allegato.")
 
 
 def _verify_e_invoice(document_id):
@@ -1851,7 +1923,7 @@ async def list_tools():
         ),
         Tool(
             name="create_received_document",
-            description="Crea documento passivo (fattura ricevuta, NDC ricevuta, DDT, autofattura) registrando una spesa. type self_invoice registra solo la copia ricevuta: per emettere un TD17 usa create_self_invoice. IMPORTANTE: Chiedere conferma all'utente prima di eseguire.",
+            description="Crea documento passivo (fattura ricevuta, NDC ricevuta, DDT, autofattura) registrando una spesa. type self_invoice registra solo la copia ricevuta: per emettere un TD17 usa create_self_invoice. Con attachment_path allega il file originale del fornitore, utile per le fatture estere che non passano dallo SDI: indicarne il nome all'utente quando si chiede conferma. Se la risposta riporta un warning, riferirlo e non registrare di nuovo la spesa. IMPORTANTE: Chiedere conferma all'utente prima di eseguire.",
             inputSchema={
                 "type": "object",
                 "properties": {
@@ -1874,7 +1946,8 @@ async def list_tools():
                     "payment_account": {
                         "type": ["string", "integer"],
                         "description": "Conto del pagamento: id numerico o nome (vedi list_payment_accounts). Richiede paid_date"
-                    }
+                    },
+                    "attachment_path": {"type": "string", "minLength": 1, "description": "File da allegare (opzionale): nome o percorso dentro la cartella degli allegati scelta nelle impostazioni. Un file trascinato in chat non è raggiungibile: va salvato lì"}
                 },
                 "required": ["supplier_name", "amount_net"]
             },
@@ -1884,7 +1957,8 @@ async def list_tools():
             name="update_received_document",
             description=(
                 "Corregge numero fattura, nome e partita IVA del fornitore di un documento ricevuto "
-                "già registrato, senza toccare importi, righe e rate. Rifiuta i documenti arrivati "
+                "già registrato, senza toccare importi, righe e rate. Con attachment_path allega il file "
+                "originale del fornitore: indicarne il nome all'utente quando si chiede conferma. Rifiuta i documenti arrivati "
                 "dallo SDI e quelli bloccati. Quando cambia il nome passare anche la partita IVA, "
                 "uguale o nuova: dice se il fornitore è un altro, e in quel caso id, indirizzo e altri "
                 "dati del vecchio si perdono e FattureInCloud mette Italia come paese. Se la risposta riporta un warning, riferirlo all'utente. "
@@ -1896,7 +1970,9 @@ async def list_tools():
                     "document_id": {"type": "integer", "description": "ID del documento ricevuto"},
                     "invoice_number": {"type": "string", "minLength": 1, "description": "Numero della fattura del fornitore, salvato così com'è salvo gli spazi ai bordi"},
                     "supplier_name": {"type": "string", "minLength": 1, "description": "Ragione sociale del fornitore, come sulla fattura"},
-                    "supplier_vat_number": {"type": "string", "minLength": 1, "description": "Partita IVA o identificativo fiscale estero del fornitore"}
+                    "supplier_vat_number": {"type": "string", "minLength": 1, "description": "Partita IVA o identificativo fiscale estero del fornitore"},
+                    "attachment_path": {"type": "string", "minLength": 1, "description": "File da allegare (opzionale): nome o percorso dentro la cartella degli allegati scelta nelle impostazioni. Un file trascinato in chat non è raggiungibile: va salvato lì"},
+                    "replace_attachment": {"type": "boolean", "description": "true per sostituire l'allegato già presente, solo su richiesta dell'utente: il vecchio file non si recupera da qui"}
                 },
                 "required": ["document_id"]
             },
@@ -3238,6 +3314,12 @@ async def call_tool(name: str, arguments: dict) -> list[TextContent]:
             return [TextContent(type="text", text=json.dumps(result, indent=2, ensure_ascii=False))]
 
         elif name == "create_received_document":
+            file = None
+            # first: the checks below may already read the registries from FIC
+            if arguments.get("attachment_path") is not None:
+                file, file_error = _read_attachment(arguments["attachment_path"])
+                if file_error:
+                    return _error(file_error)
             cost_center = arguments.get("cost_center")
             if cost_center:
                 known = fetch_cost_centers(company_id=COMPANY_ID)
@@ -3321,10 +3403,23 @@ async def call_tool(name: str, arguments: dict) -> list[TextContent]:
             if cost_center:
                 body_data["rc_center"] = cost_center
 
-            response = received_api.create_received_document(
-                company_id=COMPANY_ID,
-                create_received_document_request={"data": body_data}
-            )
+            if file:
+                # in a thread: a client that gives up during the upload cancels the call
+                # here, instead of having the expense created behind its back
+                body_data["attachment_token"], upload_error = await asyncio.to_thread(_upload_attachment, file)
+                if upload_error:
+                    return _error(f"{upload_error} La spesa non è stata creata.")
+            try:
+                response = received_api.create_received_document(
+                    company_id=COMPANY_ID,
+                    create_received_document_request={"data": body_data}
+                )
+            except Exception as e:
+                # only a 4xx says for sure that nothing was created
+                if not file or (isinstance(e, ApiException) and 400 <= (e.status or 0) < 500):
+                    raise
+                return _error(f"Creazione senza una risposta certa ({_failure_reason(e)}): la spesa può "
+                              "esserci già. Cercala con list_received_documents prima di riprovare.")
             d = response.data.to_dict()
             result = {
                 "success": True,
@@ -3377,6 +3472,23 @@ async def call_tool(name: str, arguments: dict) -> list[TextContent]:
             else:
                 result["warning"] = ("Il documento creato non riporta scadenze: verifica il "
                                      "pagamento dal pannello FattureInCloud.")
+            if file:
+                result["attachment_name"] = file[0]
+                try:
+                    result["attachment"] = bool(received_api.get_received_document(
+                        company_id=COMPANY_ID, document_id=d["id"], fieldset="detailed",
+                        _request_timeout=ATTACHMENT_CHECK_TIMEOUT
+                    ).data.attachment_url)
+                except Exception as e:
+                    print(f"[{name}] rilettura fallita dopo la creazione: {e!r}", file=sys.stderr)
+                    result["attachment"] = None
+                if not result["attachment"]:
+                    missing = ("La spesa è registrata, ma senza allegato: non registrarla di nuovo, "
+                               "aggiungi il file con update_received_document."
+                               if result["attachment"] is False else
+                               "La spesa è registrata, ma non si è potuto verificare l'allegato: non "
+                               "registrarla di nuovo, controlla dal pannello FattureInCloud.")
+                    result["warning"] = " ".join(filter(None, (result.get("warning"), missing)))
             return [TextContent(type="text", text=json.dumps(result, indent=2, ensure_ascii=False))]
 
         elif name == "update_received_document":
@@ -3392,9 +3504,16 @@ async def call_tool(name: str, arguments: dict) -> list[TextContent]:
                     return _error(f"{field} non valido: serve un testo con almeno una lettera o "
                                   "una cifra, senza a capo, tabulazioni o caratteri invisibili.")
                 wanted[field] = value.strip()
-            if not wanted:
+            file, replace = None, arguments.get("replace_attachment") is True
+            if arguments.get("attachment_path") is not None:
+                file, file_error = _read_attachment(arguments["attachment_path"])
+                if file_error:
+                    return _error(file_error)
+            elif replace:
+                return _error("replace_attachment richiede attachment_path: il file da mettere al posto dell'attuale.")
+            if not wanted and not file:
                 return _error(f"Nessun campo da correggere: passa almeno uno tra "
-                              f"{', '.join(_CORRECTABLE_FIELDS)}.")
+                              f"{', '.join(_CORRECTABLE_FIELDS)}, attachment_path.")
 
             before_doc = received_api.get_received_document(
                 company_id=COMPANY_ID, document_id=doc_id, fieldset="detailed"
@@ -3403,8 +3522,8 @@ async def call_tool(name: str, arguments: dict) -> list[TextContent]:
             # absent is refused too: when in doubt nothing is written
             if before.get("e_invoice") is not False:
                 return _error(
-                    f"Il documento {doc_id} è arrivato dallo SDI: numero e fornitore vengono "
-                    "dalla fattura elettronica e non si correggono." if before.get("e_invoice") else
+                    f"Il documento {doc_id} è arrivato dallo SDI: numero, fornitore e allegato "
+                    "vengono dalla fattura elettronica e non si correggono." if before.get("e_invoice") else
                     f"L'API non riporta e_invoice per il documento {doc_id}: non si può escludere "
                     "che arrivi dallo SDI, quindi non viene modificato."
                 )
@@ -3414,11 +3533,15 @@ async def call_tool(name: str, arguments: dict) -> list[TextContent]:
                 before.get("entity"), wanted.get("supplier_name"), wanted.get("supplier_vat_number"))
             if supplier_error:
                 return _error(supplier_error)
+            if file and before_doc.attachment_url and not replace:
+                return _error(f"Il documento {doc_id} ha già un allegato. Per sostituirlo serve "
+                              "replace_attachment: true, dopo la conferma dell'utente: il file attuale "
+                              "non si recupera da qui.")
 
             old = _correctable_values(before)
             changed = [f for f, value in wanted.items() if value != old[f]]
             result = {"success": True, "id": doc_id, "type": _enum_value(before.get("type")), "changes": {}}
-            if not changed:
+            if not changed and not file:
                 result["message"] = f"Documento ricevuto {doc_id} già corretto: nessuna modifica."
                 return [TextContent(type="text", text=json.dumps(result, indent=2, ensure_ascii=False))]
 
@@ -3429,6 +3552,25 @@ async def call_tool(name: str, arguments: dict) -> list[TextContent]:
                 data["payments_list"] = [_payment_entry(p) for p in before["payments_list"]]
             if "invoice_number" in changed:
                 data["invoice_number"] = wanted["invoice_number"]
+            limit = {"_request_timeout": ATTACHMENT_CHECK_TIMEOUT} if file else {}
+            if file:
+                data["attachment_token"], upload_error = await asyncio.to_thread(_upload_attachment, file)
+                if upload_error:
+                    return _error(f"{upload_error} Il documento non è stato modificato.")
+                # the upload can take a minute, and the PUT sends the installments back:
+                # what someone paid or attached in the meantime would be lost. A replaced
+                # file shows in updated_at: its address is temporary, it can change by itself
+                try:
+                    fresh = received_api.get_received_document(
+                        company_id=COMPANY_ID, document_id=doc_id, fieldset="detailed", **limit).data
+                except Exception as e:
+                    return _error(f"Rilettura del documento {doc_id} non riuscita ({_failure_reason(e)}). "
+                                  "Il documento non è stato modificato.")
+                if (fresh.to_dict() != before_doc.to_dict()
+                        or bool(fresh.attachment_url) != bool(before_doc.attachment_url)):
+                    return _error(f"Il documento {doc_id} è cambiato durante il caricamento del file: "
+                                  "non è stato modificato. Rileggilo e riprova.")
+                result.update(attachment_name=file[0], attachment=None)
             received_api.modify_received_document(
                 company_id=COMPANY_ID, document_id=doc_id,
                 modify_received_document_request={"data": data}
@@ -3441,7 +3583,7 @@ async def call_tool(name: str, arguments: dict) -> list[TextContent]:
             searched = (data.get("invoice_number", old["invoice_number"]), entity)
             try:
                 after_doc = received_api.get_received_document(
-                    company_id=COMPANY_ID, document_id=doc_id, fieldset="detailed"
+                    company_id=COMPANY_ID, document_id=doc_id, fieldset="detailed", **limit
                 ).data
                 after = after_doc.to_dict()
                 new = _correctable_values(after)
@@ -3449,6 +3591,14 @@ async def call_tool(name: str, arguments: dict) -> list[TextContent]:
                 warnings += _received_update_warnings(
                     before_doc, after_doc, entity, {f: wanted[f] for f in changed}, removed)
                 result["changes"] = {f: {"old": old[f], "new": new[f]} for f in changed}
+                if file:
+                    result["attachment"] = bool(after_doc.attachment_url)
+                    if not after_doc.attachment_url:
+                        warnings.append("Il file inviato non risulta allegato: riprova o allegalo dal "
+                                        "pannello FattureInCloud.")
+                    elif after_doc.attachment_url == before_doc.attachment_url:
+                        warnings.append("L'allegato può essere rimasto quello di prima: verificalo dal "
+                                        "pannello FattureInCloud.")
             except Exception as e:
                 print(f"[{name}] rilettura fallita dopo la scrittura: {e!r}", file=sys.stderr)
                 result["changes"] = {f: {"old": old[f], "requested": wanted[f]} for f in changed}
@@ -3460,12 +3610,12 @@ async def call_tool(name: str, arguments: dict) -> list[TextContent]:
                 warnings.append("La partita IVA è cambiata ma il nome no, quindi sono rimasti i dati del "
                                 f"fornitore salvato ({', '.join(kept)}): verifica che sia la stessa azienda "
                                 "e che siano ancora giusti.")
-            twin_warning = _received_twin_warning(doc_id, result["type"], *searched)
+            twin_warning = _received_twin_warning(doc_id, result["type"], *searched, **limit) if changed else None
             if twin_warning:
                 warnings.append(twin_warning)
             if removed:
                 result["removed_supplier_fields"] = removed
-            result["message"] = f"Documento ricevuto {doc_id} aggiornato: {', '.join(changed)}."
+            result["message"] = f"Documento ricevuto {doc_id} aggiornato: {', '.join(changed + ['attachment'] * bool(file))}."
             if warnings:
                 result["warning"] = " ".join(warnings)
             return [TextContent(type="text", text=json.dumps(result, indent=2, ensure_ascii=False))]
@@ -3521,7 +3671,6 @@ async def main():
 
 def run():
     """Console-script entry point: console scripts cannot await main()."""
-    import asyncio
     asyncio.run(main())
 
 

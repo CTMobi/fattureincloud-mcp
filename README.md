@@ -36,8 +36,8 @@ MCP server that connects Claude (Desktop, Code, or any MCP client) to **FattureI
 | `send_email` | Send a courtesy copy by email |
 | `list_received_documents` | List supplier documents (one page of 100, see `truncated` and `page`; exposes `cost_center` when present) |
 | `get_received_document` | Full detail of a received document by ID |
-| `create_received_document` | Create a passive document / expense (optional `invoice_number`, the supplier's own number; optional `cost_center`; `paid_date` / `payment_account` to register the payment in the same call) |
-| `update_received_document` | Correct the invoice number, supplier name or supplier VAT number of a received document; refuses those received through SDI and locked ones |
+| `create_received_document` | Create a passive document / expense (optional `invoice_number`, the supplier's own number; optional `cost_center`; `paid_date` / `payment_account` to register the payment in the same call; optional `attachment_path`, the supplier's original file) |
+| `update_received_document` | Correct the invoice number, supplier name or supplier VAT number of a received document, or attach the supplier's original file (`attachment_path`, `replace_attachment`); refuses those received through SDI and locked ones |
 | `list_cost_centers` | List configured cost / revenue centers |
 | `list_payment_accounts` | List configured payment accounts (banks, cash, cards) |
 | `set_payment` | Register / clear a payment on an issued or received document; refuses self-invoices |
@@ -91,6 +91,7 @@ Restart your MCP client after editing the config.
 | `FIC_ACCESS_TOKEN` | yes | Personal API access token (starts with `a/`) |
 | `FIC_COMPANY_ID` | yes | Numeric company ID, visible in the URL when logged into FattureInCloud |
 | `FIC_SENDER_EMAIL` | required for `send_email` | Sender mailbox for courtesy copies |
+| `FIC_ATTACHMENTS_DIR` | no | The only folder, subfolders included, from which files can be attached to received documents ("Attachments folder" in Claude Desktop). Unset turns attachments off |
 | `FIC_CACHE_DIR` | no | Override cache directory (default `~/.fattureincloud-mcp/cache`) |
 | `FIC_CACHE_DISABLED` | no | Set to `1` to disable the local cache |
 
@@ -172,7 +173,7 @@ FattureInCloud documents neither behaviour — the API reference and the OpenAPI
 `update_received_document` corrects an expense recorded before its invoice arrived, typically from a card statement: the supplier's invoice number, name and VAT number. Amounts, date, line items and installments are not touched, and the supplier registry is not updated.
 
 ```
-update_received_document(document_id, invoice_number?, supplier_name?, supplier_vat_number?)
+update_received_document(document_id, invoice_number?, supplier_name?, supplier_vat_number?, attachment_path?, replace_attachment?)
 ```
 
 At least one field is required. An empty value, or one with line breaks or invisible characters, is refused. So are documents received through SDI (their data comes from the e-invoice) and locked ones.
@@ -198,6 +199,23 @@ The document is read back after the write. In the response:
 
 FattureInCloud does not document what a partial write leaves alone. On 2026-12-23 this was checked on a live account, with throwaway documents: a request without `items_list` left the line item as it was, and installments (one of them paid from an account), attachment and registry entry did not change either.
 
+## Attaching the original invoice
+
+A foreign supplier's invoice does not go through SDI, so its PDF is the only original. `create_received_document` can register the expense and attach the file in one call, and `update_received_document` can add it to an expense already recorded:
+
+> Register this expense from the foreign supplier, 100 euro, paid yesterday by card, and attach `december-invoice.pdf`.
+
+The attachment is always optional. Without `attachment_path` both tools work as before.
+
+**Setup.** Choose the "Attachments folder" in the extension settings, or set `FIC_ATTACHMENTS_DIR`. Files are read only from that folder and its subfolders, and the feature is off until it is set. A file dragged into the chat never reaches the server: save it in the folder first.
+
+- `attachment_path` is the file name, a path relative to the folder, or an absolute path inside it. Anything outside the folder is refused, symbolic links included.
+- FattureInCloud accepts `.png`, `.jpg`, `.gif`, `.pdf`, `.zip`, `.xls`, `.xlsx`, `.doc` and `.docx`. Empty files, files over 20 MB and `.pdf` files that are not PDFs are refused. The 20 MB limit is this server's own: FattureInCloud does not document one.
+- A document that already has an attachment is refused unless `replace_attachment` is `true`. This server cannot recover the file it replaces.
+- Documents received through SDI are always refused: their attachment is the XML of the e-invoice.
+
+The document is read back after the write. `attachment` is `true` when the file is there, `false` when it is not and `null` when the check failed; `attachment_name` is the name of the file sent. A `warning` explains the last two cases: the expense is registered, so do not register it again.
+
 ## Cost / Revenue Centers
 
 FattureInCloud uses one shared registry for cost centers (on supplier documents) and revenue centers (on issued documents). With this server you can:
@@ -211,6 +229,7 @@ The label must already exist; centers are managed from FattureInCloud's web UI (
 ## Privacy & Data Handling
 
 - API calls go **directly** from your machine to FattureInCloud's servers (`api-v2.fattureincloud.it`). No data is routed through CTMobi or any third-party server. The only other call is a check of the latest GitHub release of this project, made at most once a day while the cache is enabled, with no account data (opt-out: `FIC_UPDATE_CHECK=0`).
+- Files are read only from the attachments folder you choose, only when a tool call asks to attach one, and are sent only to FattureInCloud.
 - The local cache is plaintext JSON in your home directory. You control it.
 - Credentials live only in your `.env` (gitignored), shell, or MCP client `user_config`. They are never logged or transmitted to anyone other than FattureInCloud.
 - Full Privacy Policy: [`docs/PRIVACY.md`](https://github.com/CTMobi/fattureincloud-mcp/blob/main-ctmobi/docs/PRIVACY.md).

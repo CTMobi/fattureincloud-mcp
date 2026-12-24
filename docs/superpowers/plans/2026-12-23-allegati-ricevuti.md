@@ -364,13 +364,14 @@ prova update_received_document '{"document_id": ID, "attachment_path": "prova-1.
 
   Atteso: `attachment: true`, nessun `warning`. Il tool confronta da solo righe, rate, conto, data e importi prima e dopo il PUT, e nel `warning` elenca ciò che è cambiato (issue 8). Gli stessi dati si guardano nel pannello.
 
-- [ ] **Step 4: Sostituire.** Prima si guarda se l'indirizzo cambia da solo, in sola lettura e senza stamparlo. Ogni riga ha due codici: il primo per l'indirizzo intero, il secondo senza i parametri finali.
+- [ ] **Step 4: Sostituire.** Prima si guarda se l'indirizzo cambia da solo, in sola lettura e senza stamparlo. Ogni riga ha due codici e una data: il primo codice è per l'indirizzo intero, il secondo senza i parametri finali, la data è quella dell'ultima modifica del documento.
 
 ```bash
 indirizzo() { uv run --frozen python -c 'import hashlib, sys, server
 from urllib.parse import urlsplit
-u = server.received_api.get_received_document(company_id=server.COMPANY_ID, document_id=int(sys.argv[1]), fieldset="detailed").data.attachment_url or ""
-print(*(hashlib.sha256(x.encode()).hexdigest()[:8] for x in (u, urlsplit(u).path)))' "$1"; }
+d = server.received_api.get_received_document(company_id=server.COMPANY_ID, document_id=int(sys.argv[1]), fieldset="detailed").data
+u = d.attachment_url or ""
+print(*(hashlib.sha256(x.encode()).hexdigest()[:8] for x in (u, urlsplit(u).path)), d.updated_at)' "$1"; }
 indirizzo ID; indirizzo ID
 ```
 
@@ -380,11 +381,12 @@ indirizzo ID; indirizzo ID
 prova update_received_document '{"document_id": ID, "attachment_path": "prova-2.pdf", "replace_attachment": true}'
 ```
 
-  Atteso: come allo step 3, e nel pannello c'è solo `prova-2.pdf`. Poi ancora `indirizzo ID`, per vedere quale codice è cambiato.
+  Atteso: come allo step 3, e nel pannello c'è solo `prova-2.pdf`. Poi ancora `indirizzo ID`, per vedere quale codice è cambiato e se è cambiata la data.
 
 - [ ] **Step 5: Decidere sull'esito**
   - Righe, rate, conto, data o importi cambiati: fermarsi e rivedere il corpo del PUT con l'utente.
   - Il `warning` "rimasto quello di prima" si tiene solo se l'indirizzo è uguale nelle prime due letture e diverso dopo la sostituzione. Se si comporta così solo il secondo codice, si confronta l'indirizzo senza parametri. Altrimenti si toglie con il suo test, e dopo una sostituzione la risposta dice di controllare dal pannello.
+  - La data dell'ultima modifica non cambia dopo la sostituzione: il controllo dopo il caricamento non vede un file sostituito da altri. Si scrive nella spec come limite.
   - Il pannello mostra ancora `prova-1.pdf`, o entrambi: fermarsi e rivedere `replace_attachment` con l'utente.
 
 - [ ] **Step 6: Scrivere l'esito** nella spec, in `.claude/rules/fic-api.md` e nelle issue 8 e 28, senza dati del documento. L'utente cancella le due spese finte dal pannello.

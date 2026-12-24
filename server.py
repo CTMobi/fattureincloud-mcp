@@ -496,7 +496,7 @@ def _received_update_warnings(before, after, entity, wanted, removed):
     return warnings
 
 
-def _received_twin_warning(doc_id, doc_type, number, entity):
+def _received_twin_warning(doc_id, doc_type, number, entity, **limit):
     """Another received document with the same number and supplier, which may be
     the same invoice recorded twice. It runs after the write, so it never raises."""
     if not number:
@@ -509,7 +509,7 @@ def _received_twin_warning(doc_id, doc_type, number, entity):
     try:
         docs, truncated = _all_pages(
             received_api.list_received_documents, company_id=COMPANY_ID, type=doc_type,
-            q=f"invoice_number = '{number}'", fieldset="detailed")
+            q=f"invoice_number = '{number}'", fieldset="detailed", **limit)
         found = [d.to_dict() for d in docs]
         twins = [f"ID {d.get('id')} del {d.get('date')}" for d in found
                  if d.get("id") != doc_id and _same_text(d.get("invoice_number"), number)
@@ -3557,7 +3557,8 @@ async def call_tool(name: str, arguments: dict) -> list[TextContent]:
                 if upload_error:
                     return _error(f"{upload_error} Il documento non è stato modificato.")
                 # the upload can take a minute, and the PUT sends the installments back:
-                # what someone paid or attached in the meantime would be lost
+                # what someone paid or attached in the meantime would be lost. A replaced
+                # file shows in updated_at: its address is temporary, it can change by itself
                 fresh = received_api.get_received_document(
                     company_id=COMPANY_ID, document_id=doc_id, fieldset="detailed").data
                 if (fresh.to_dict() != before_doc.to_dict()
@@ -3605,7 +3606,7 @@ async def call_tool(name: str, arguments: dict) -> list[TextContent]:
                 warnings.append("La partita IVA è cambiata ma il nome no, quindi sono rimasti i dati del "
                                 f"fornitore salvato ({', '.join(kept)}): verifica che sia la stessa azienda "
                                 "e che siano ancora giusti.")
-            twin_warning = _received_twin_warning(doc_id, result["type"], *searched) if changed else None
+            twin_warning = _received_twin_warning(doc_id, result["type"], *searched, **limit) if changed else None
             if twin_warning:
                 warnings.append(twin_warning)
             if removed:

@@ -113,7 +113,8 @@ rilettura.
   server si ferma lì e non scrive nulla: altrimenti la spesa nascerebbe comunque, e un nuovo tentativo la
   registrerebbe due volte.
 - In correzione il PUT rimanda le rate lette prima. Se dopo il caricamento il documento non è più quello di
-  prima, si rifiuta senza scrivere. Resta scoperto l'istante tra la seconda lettura e il PUT, come per ogni
+  prima, si rifiuta senza scrivere. Un file sostituito da altri si riconosce da `updated_at`: l'indirizzo
+  dell'allegato è temporaneo e può cambiare da solo. Resta scoperto l'istante tra la seconda lettura e il PUT, come per ogni
   altra correzione: l'API non offre una scrittura condizionata.
 - Caricamento fallito, o risposta senza token: errore che dice che nulla è stato creato o modificato.
 - Caricamento riuscito ma scrittura fallita: errore, senza un secondo tentativo del server. Il file resta

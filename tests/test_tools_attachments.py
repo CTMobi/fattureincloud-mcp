@@ -322,14 +322,23 @@ def test_update_attaches_the_file_alone(server_module, fic):
     assert not fic.list_received_documents.called
 
 
-@pytest.mark.parametrize("meanwhile", [
-    {"attachment_url": URL},
-    {"payments_list": [{**RATE, "status": "paid", "paid_date": "2026-01-12"}]},
+@pytest.mark.parametrize("before, meanwhile", [
+    ({}, {"attachment_url": URL}),
+    ({}, {"payments_list": [{**RATE, "status": "paid", "paid_date": "2026-01-12"}]}),
+    # another file in place of the one there: only the date of the last change tells
+    ({"attachment_url": URL, "updated_at": "2026-01-12 10:00:00"},
+     {"attachment_url": f"{URL}?v=2", "updated_at": "2026-01-12 10:00:30"}),
 ])
-def test_update_refuses_a_document_changed_during_the_upload(server_module, fic, meanwhile):
-    out = _update(server_module, fic, _doc(), meanwhile=_doc(**meanwhile))
+def test_update_refuses_a_document_changed_during_the_upload(server_module, fic, before, meanwhile):
+    out = _update(server_module, fic, _doc(**before), meanwhile=_doc(**meanwhile), replace_attachment=True)
     assert out["success"] is False and "durante il caricamento" in out["error"]
     assert not fic.modify_received_document.called
+
+
+def test_update_accepts_a_temporary_address_that_changes_by_itself(server_module, fic):
+    out = _update(server_module, fic, _doc(attachment_url=URL), meanwhile=_doc(attachment_url=f"{URL}?v=2"),
+                  replace_attachment=True)
+    assert out["success"] is True and fic.modify_received_document.call_count == 1
 
 
 def test_update_attaches_the_file_with_a_number(server_module, fic):
@@ -337,6 +346,8 @@ def test_update_attaches_the_file_with_a_number(server_module, fic):
                   invoice_number="N-2")
     assert out["changes"] == {"invoice_number": {"old": "N-1", "new": "N-2"}} and out["attachment"] is True
     assert _sent(fic)["invoice_number"] == "N-2" and _sent(fic)["attachment_token"] == UPLOADED
+    # the search for duplicates runs after the write: it must not hold the answer back
+    assert fic.list_received_documents.call_args.kwargs["_request_timeout"] == 5
 
 
 @pytest.mark.parametrize("before, arguments, expected", [

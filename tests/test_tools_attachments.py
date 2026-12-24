@@ -237,3 +237,87 @@ def test_create_without_a_confirmed_attachment(server_module, fic, stored, value
     assert out["success"] is True and out["attachment"] is value
     assert "La rata salvata differisce" in out["warning"] and text in out["warning"]
     assert "non registrarla di nuovo" in out["warning"]
+
+
+# --- update_received_document
+
+def _update(server, fic, before, after=None, put_error=None, **arguments):
+    fic.get_received_document.side_effect = [
+        r if isinstance(r, Exception) else MagicMock(data=r) for r in (before, after or before)]
+    fic.modify_received_document.side_effect = put_error
+    fic.list_received_documents.return_value = MagicMock(data=[], last_page=1)
+    return _call(server, "update_received_document",
+                 **{"document_id": 99, "attachment_path": "a.pdf", **arguments})
+
+
+def _sent(fic):
+    return fic.modify_received_document.call_args.kwargs["modify_received_document_request"]["data"]
+
+
+def test_update_attaches_the_file_alone(server_module, fic):
+    out = _update(server_module, fic, _doc(), _doc(attachment_url=URL))
+    assert out["success"] and out["changes"] == {} and "warning" not in out
+    assert out["attachment"] is True and out["attachment_name"] == "a.pdf"
+    sent = _sent(fic)
+    assert sent["attachment_token"] == "tok" and sent["entity"]["id"] == 7
+    assert sent["payments_list"][0]["id"] == 3
+    assert "invoice_number" not in sent and "items_list" not in sent
+
+
+def test_update_attaches_the_file_with_a_number(server_module, fic):
+    out = _update(server_module, fic, _doc(), _doc(attachment_url=URL, invoice_number="N-2"),
+                  invoice_number="N-2")
+    assert out["changes"] == {"invoice_number": {"old": "N-1", "new": "N-2"}} and out["attachment"] is True
+    assert _sent(fic)["invoice_number"] == "N-2" and _sent(fic)["attachment_token"] == "tok"
+
+
+@pytest.mark.parametrize("before, arguments, expected", [
+    ({"attachment_url": URL}, {}, "replace_attachment"),
+    ({"attachment_url": URL}, {"replace_attachment": "false"}, "replace_attachment"),
+    ({"e_invoice": True}, {"replace_attachment": True}, "SDI"),
+    ({"e_invoice": None}, {"replace_attachment": True}, "e_invoice"),
+])
+def test_update_refuses_without_uploading(server_module, fic, before, arguments, expected):
+    out = _update(server_module, fic, _doc(**before), **arguments)
+    assert out["success"] is False and expected in out["error"]
+    assert not fic.upload_received_document_attachment.called and not fic.modify_received_document.called
+
+
+@pytest.mark.parametrize("arguments, expected", [
+    ({"attachment_path": "assente.pdf"}, "non c'è"),
+    ({"attachment_path": None, "replace_attachment": True, "invoice_number": "N-2"}, "attachment_path"),
+    ({"attachment_path": None}, "attachment_path"),
+])
+def test_update_refuses_before_any_call(server_module, fic, arguments, expected):
+    out = _update(server_module, fic, _doc(), **arguments)
+    assert out["success"] is False and expected in out["error"] and not fic.method_calls
+
+
+@pytest.mark.parametrize("before, after, warned", [
+    (URL, "https://example.invalid/b.pdf", False),
+    (URL, URL, True),
+    (None, URL, False),
+])
+def test_update_replaces_the_attachment(server_module, fic, before, after, warned):
+    out = _update(server_module, fic, _doc(attachment_url=before), _doc(attachment_url=after),
+                  replace_attachment=True)
+    assert out["attachment"] is True and ("rimasto quello di prima" in out.get("warning", "")) is warned
+
+
+@pytest.mark.parametrize("after, value", [(_doc(), False), (RuntimeError("boom"), None)])
+def test_update_without_a_confirmed_attachment(server_module, fic, after, value):
+    out = _update(server_module, fic, _doc(), after)
+    assert out["success"] is True and out["attachment"] is value and out["warning"]
+
+
+def test_update_stops_when_the_upload_fails(server_module, fic):
+    fic.upload_received_document_attachment.side_effect = ApiException(status=500, reason="Boom")
+    out = _update(server_module, fic, _doc(), invoice_number="N-2")
+    assert out["success"] is False and "non è stato modificato" in out["error"]
+    assert not fic.modify_received_document.called
+
+
+def test_update_that_fails_after_the_upload(server_module, fic):
+    out = _update(server_module, fic, _doc(), put_error=ApiException(status=422, reason="No"))
+    assert out["success"] is False and fic.modify_received_document.call_count == 1
+    assert fic.get_received_document.call_count == 1

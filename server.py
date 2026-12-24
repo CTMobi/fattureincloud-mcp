@@ -1947,7 +1947,8 @@ async def list_tools():
             name="update_received_document",
             description=(
                 "Corregge numero fattura, nome e partita IVA del fornitore di un documento ricevuto "
-                "già registrato, senza toccare importi, righe e rate. Rifiuta i documenti arrivati "
+                "già registrato, senza toccare importi, righe e rate. Con attachment_path allega il file "
+                "originale del fornitore: indicarne il nome all'utente quando si chiede conferma. Rifiuta i documenti arrivati "
                 "dallo SDI e quelli bloccati. Quando cambia il nome passare anche la partita IVA, "
                 "uguale o nuova: dice se il fornitore è un altro, e in quel caso id, indirizzo e altri "
                 "dati del vecchio si perdono e FattureInCloud mette Italia come paese. Se la risposta riporta un warning, riferirlo all'utente. "
@@ -1959,7 +1960,9 @@ async def list_tools():
                     "document_id": {"type": "integer", "description": "ID del documento ricevuto"},
                     "invoice_number": {"type": "string", "minLength": 1, "description": "Numero della fattura del fornitore, salvato così com'è salvo gli spazi ai bordi"},
                     "supplier_name": {"type": "string", "minLength": 1, "description": "Ragione sociale del fornitore, come sulla fattura"},
-                    "supplier_vat_number": {"type": "string", "minLength": 1, "description": "Partita IVA o identificativo fiscale estero del fornitore"}
+                    "supplier_vat_number": {"type": "string", "minLength": 1, "description": "Partita IVA o identificativo fiscale estero del fornitore"},
+                    "attachment_path": {"type": "string", "minLength": 1, "description": "File da allegare (opzionale): nome o percorso dentro la cartella degli allegati scelta nelle impostazioni. Un file trascinato in chat non è raggiungibile: va salvato lì"},
+                    "replace_attachment": {"type": "boolean", "description": "true per sostituire l'allegato già presente, solo su richiesta dell'utente: il vecchio file non si recupera da qui"}
                 },
                 "required": ["document_id"]
             },
@@ -3488,9 +3491,16 @@ async def call_tool(name: str, arguments: dict) -> list[TextContent]:
                     return _error(f"{field} non valido: serve un testo con almeno una lettera o "
                                   "una cifra, senza a capo, tabulazioni o caratteri invisibili.")
                 wanted[field] = value.strip()
-            if not wanted:
+            file, replace = None, arguments.get("replace_attachment") is True
+            if arguments.get("attachment_path") is not None:
+                file, file_error = _read_attachment(arguments["attachment_path"])
+                if file_error:
+                    return _error(file_error)
+            elif replace:
+                return _error("replace_attachment richiede attachment_path: il file da mettere al posto dell'attuale.")
+            if not wanted and not file:
                 return _error(f"Nessun campo da correggere: passa almeno uno tra "
-                              f"{', '.join(_CORRECTABLE_FIELDS)}.")
+                              f"{', '.join(_CORRECTABLE_FIELDS)}, attachment_path.")
 
             before_doc = received_api.get_received_document(
                 company_id=COMPANY_ID, document_id=doc_id, fieldset="detailed"
@@ -3499,8 +3509,8 @@ async def call_tool(name: str, arguments: dict) -> list[TextContent]:
             # absent is refused too: when in doubt nothing is written
             if before.get("e_invoice") is not False:
                 return _error(
-                    f"Il documento {doc_id} è arrivato dallo SDI: numero e fornitore vengono "
-                    "dalla fattura elettronica e non si correggono." if before.get("e_invoice") else
+                    f"Il documento {doc_id} è arrivato dallo SDI: numero, fornitore e allegato "
+                    "vengono dalla fattura elettronica e non si correggono." if before.get("e_invoice") else
                     f"L'API non riporta e_invoice per il documento {doc_id}: non si può escludere "
                     "che arrivi dallo SDI, quindi non viene modificato."
                 )
@@ -3510,11 +3520,15 @@ async def call_tool(name: str, arguments: dict) -> list[TextContent]:
                 before.get("entity"), wanted.get("supplier_name"), wanted.get("supplier_vat_number"))
             if supplier_error:
                 return _error(supplier_error)
+            if file and before_doc.attachment_url and not replace:
+                return _error(f"Il documento {doc_id} ha già un allegato. Per sostituirlo serve "
+                              "replace_attachment: true, dopo la conferma dell'utente: il file attuale "
+                              "non si recupera da qui.")
 
             old = _correctable_values(before)
             changed = [f for f, value in wanted.items() if value != old[f]]
             result = {"success": True, "id": doc_id, "type": _enum_value(before.get("type")), "changes": {}}
-            if not changed:
+            if not changed and not file:
                 result["message"] = f"Documento ricevuto {doc_id} già corretto: nessuna modifica."
                 return [TextContent(type="text", text=json.dumps(result, indent=2, ensure_ascii=False))]
 
@@ -3525,6 +3539,11 @@ async def call_tool(name: str, arguments: dict) -> list[TextContent]:
                 data["payments_list"] = [_payment_entry(p) for p in before["payments_list"]]
             if "invoice_number" in changed:
                 data["invoice_number"] = wanted["invoice_number"]
+            if file:
+                data["attachment_token"], upload_error = _upload_attachment(file)
+                if upload_error:
+                    return _error(f"{upload_error} Il documento non è stato modificato.")
+                result.update(attachment_name=file[0], attachment=None)
             received_api.modify_received_document(
                 company_id=COMPANY_ID, document_id=doc_id,
                 modify_received_document_request={"data": data}
@@ -3545,6 +3564,14 @@ async def call_tool(name: str, arguments: dict) -> list[TextContent]:
                 warnings += _received_update_warnings(
                     before_doc, after_doc, entity, {f: wanted[f] for f in changed}, removed)
                 result["changes"] = {f: {"old": old[f], "new": new[f]} for f in changed}
+                if file:
+                    result["attachment"] = bool(after_doc.attachment_url)
+                    if not after_doc.attachment_url:
+                        warnings.append("Il file inviato non risulta allegato: riprova o allegalo dal "
+                                        "pannello FattureInCloud.")
+                    elif after_doc.attachment_url == before_doc.attachment_url:
+                        warnings.append("L'allegato può essere rimasto quello di prima: verificalo dal "
+                                        "pannello FattureInCloud.")
             except Exception as e:
                 print(f"[{name}] rilettura fallita dopo la scrittura: {e!r}", file=sys.stderr)
                 result["changes"] = {f: {"old": old[f], "requested": wanted[f]} for f in changed}
@@ -3561,7 +3588,7 @@ async def call_tool(name: str, arguments: dict) -> list[TextContent]:
                 warnings.append(twin_warning)
             if removed:
                 result["removed_supplier_fields"] = removed
-            result["message"] = f"Documento ricevuto {doc_id} aggiornato: {', '.join(changed)}."
+            result["message"] = f"Documento ricevuto {doc_id} aggiornato: {', '.join(changed + ['attachment'] * bool(file))}."
             if warnings:
                 result["warning"] = " ".join(warnings)
             return [TextContent(type="text", text=json.dumps(result, indent=2, ensure_ascii=False))]

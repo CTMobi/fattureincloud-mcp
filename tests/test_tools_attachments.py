@@ -198,6 +198,12 @@ def test_create_attaches_the_file(server_module, fic):
     assert _created_body(fic)["attachment_token"] == "tok"
 
 
+def test_create_does_not_wait_forever_for_the_check(server_module, fic):
+    """The expense exists by then: a client that gives up would register it again."""
+    _create(server_module, fic)
+    assert fic.get_received_document.call_args.kwargs["_request_timeout"] == 5
+
+
 def test_create_without_a_file_is_unchanged(server_module, fic):
     out = _create(server_module, fic, attachment_path=None)
     assert out["success"] and "attachment" not in out and "attachment_name" not in out

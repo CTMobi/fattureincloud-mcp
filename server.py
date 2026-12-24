@@ -71,6 +71,9 @@ ATTACHMENT_EXTENSIONS = (".png", ".jpg", ".gif", ".pdf", ".zip", ".xls", ".xlsx"
 # FIC's own limit is not documented: this only keeps a wrong file out of memory
 MAX_ATTACHMENT_BYTES = 20 * 1024 * 1024
 ATTACHMENT_TIMEOUT = 60
+# Seconds per attempt, four attempts as above: the expense already exists, and a
+# client tired of waiting would register it again.
+ATTACHMENT_CHECK_TIMEOUT = 5
 SELF_INVOICE_PAYMENT_METHOD = "MP05"
 SELF_INVOICE_DESCRIPTION = "integrazione/autofattura per acquisto servizi dall'estero"
 
@@ -3469,7 +3472,8 @@ async def call_tool(name: str, arguments: dict) -> list[TextContent]:
                 result["attachment_name"] = file[0]
                 try:
                     result["attachment"] = bool(received_api.get_received_document(
-                        company_id=COMPANY_ID, document_id=d["id"], fieldset="detailed"
+                        company_id=COMPANY_ID, document_id=d["id"], fieldset="detailed",
+                        _request_timeout=ATTACHMENT_CHECK_TIMEOUT
                     ).data.attachment_url)
                 except Exception as e:
                     print(f"[{name}] rilettura fallita dopo la creazione: {e!r}", file=sys.stderr)

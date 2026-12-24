@@ -397,6 +397,12 @@ def test_update_stops_when_the_upload_fails(server_module, fic):
     assert not fic.modify_received_document.called
 
 
+def test_update_stops_when_the_document_cannot_be_read_again(server_module, fic):
+    out = _update(server_module, fic, _doc(), meanwhile=TimeoutError("/home/someone"))
+    assert out["success"] is False and "non è stato modificato" in out["error"]
+    assert "someone" not in out["error"] and not fic.modify_received_document.called
+
+
 def test_update_that_fails_after_the_upload(server_module, fic):
     out = _update(server_module, fic, _doc(), put_error=ApiException(status=422, reason="No"))
     assert out["success"] is False and fic.modify_received_document.call_count == 1

@@ -3560,8 +3560,12 @@ async def call_tool(name: str, arguments: dict) -> list[TextContent]:
                 # the upload can take a minute, and the PUT sends the installments back:
                 # what someone paid or attached in the meantime would be lost. A replaced
                 # file shows in updated_at: its address is temporary, it can change by itself
-                fresh = received_api.get_received_document(
-                    company_id=COMPANY_ID, document_id=doc_id, fieldset="detailed", **limit).data
+                try:
+                    fresh = received_api.get_received_document(
+                        company_id=COMPANY_ID, document_id=doc_id, fieldset="detailed", **limit).data
+                except Exception as e:
+                    return _error(f"Rilettura del documento {doc_id} non riuscita ({_failure_reason(e)}). "
+                                  "Il documento non è stato modificato.")
                 if (fresh.to_dict() != before_doc.to_dict()
                         or bool(fresh.attachment_url) != bool(before_doc.attachment_url)):
                     return _error(f"Il documento {doc_id} è cambiato durante il caricamento del file: "

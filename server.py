@@ -705,16 +705,21 @@ def _read_attachment(path):
     if not os.path.isabs(folder):
         return None, ("Allegati non attivi: imposta la cartella delle fatture nelle impostazioni "
                       "dell'estensione (Attachments folder) o in FIC_ATTACHMENTS_DIR.")
-    folder = Path(folder).resolve()
-    if not folder.is_dir():
+    folder = Path(os.path.normpath(folder))
+    root = folder.resolve()
+    if not root.is_dir():
         return None, "La cartella degli allegati impostata non esiste."
     if not isinstance(path, str) or not path.strip():
         return None, "attachment_path non valido: serve il nome di un file nella cartella degli allegati."
-    try:
-        target = (folder / os.path.expanduser(path)).resolve()
-        inside = target.is_relative_to(folder)
-    except (OSError, RuntimeError, ValueError):
-        inside = False
+    target = Path(os.path.normpath(folder / os.path.expanduser(path)))
+    # on the text first: on Windows, resolving \\host\share already logs in to that host
+    inside = target.is_relative_to(folder) or target.is_relative_to(root)
+    if inside:
+        try:
+            target = target.resolve()
+            inside = target.is_relative_to(root)
+        except (OSError, RuntimeError, ValueError):
+            inside = False
     if not inside:
         return None, "attachment_path è fuori dalla cartella degli allegati: sposta lì il file."
     if target.suffix.lower() not in ATTACHMENT_EXTENSIONS:

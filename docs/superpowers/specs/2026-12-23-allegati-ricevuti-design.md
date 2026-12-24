@@ -77,7 +77,9 @@ Tutti prima di qualsiasi chiamata a FIC, in quest'ordine:
 1. la cartella è impostata ed esiste;
 2. il percorso resta dentro la cartella: si risolvono entrambi con `Path.resolve()` e si confrontano
    con `is_relative_to`, non come stringhe, altrimenti `Fatture-old` passerebbe per `Fatture`. `..` e i
-   collegamenti simbolici non portano fuori. Un `~` iniziale si espande prima del confronto;
+   collegamenti simbolici non portano fuori. Un `~` iniziale si espande prima del confronto. Prima ancora
+   si guarda il solo testo del percorso, e se è fuori non si tocca il disco: su Windows risolvere
+   `\\host\cartella` apre già una connessione a quell'host con le credenziali dell'utente;
 3. l'estensione del file risolto è tra quelle dell'API: `.png .jpg .gif .pdf .zip .xls .xlsx .doc
    .docx`, maiuscole comprese;
 4. è un file normale, non vuoto e non oltre 20 MB. Il limite di FIC non è documentato: questo evita

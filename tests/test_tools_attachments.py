@@ -99,6 +99,15 @@ def test_outside_the_folder_the_answer_never_changes(server_module, folder, tmp_
     assert server_module._read_attachment("loop.pdf")[0] is None
 
 
+def test_outside_the_folder_nothing_is_looked_up(server_module, folder, tmp_path, monkeypatch):
+    """On Windows, resolving `\\\\host\\share` is enough to log in to that host."""
+    seen, resolve = [], Path.resolve
+    monkeypatch.setattr(Path, "resolve", lambda self, **kw: seen.append(self) or resolve(self, **kw))
+    for path in ("//host/share/a.pdf", str(tmp_path / "Altro" / "a.pdf"), "../Altro/a.pdf"):
+        assert "fuori dalla cartella" in server_module._read_attachment(path)[1]
+    assert set(seen) == {folder}
+
+
 @pytest.mark.parametrize("name, content, expected", [
     ("assente.pdf", None, "non c'è"),
     ("sub.pdf", "dir", "non c'è"),

@@ -15,6 +15,7 @@ import sys
 import traceback
 import xml.etree.ElementTree as ET
 from datetime import datetime, timedelta
+from pathlib import Path
 
 import fattureincloud_python_sdk as fic
 from fattureincloud_python_sdk.exceptions import ApiException, NotFoundException
@@ -65,12 +66,19 @@ FOREIGN_SUPPLIER_CODES = ("TD17", "TD18", "TD19", "TD28")
 # Seconds per attempt: the SDK has no limit of its own, and its HTTP client
 # tries four times, so an e-invoice check can last a minute.
 EI_CHECK_TIMEOUT = 15
+# what FIC accepts on received documents, from the official OpenAPI spec
+ATTACHMENT_EXTENSIONS = (".png", ".jpg", ".gif", ".pdf", ".zip", ".xls", ".xlsx", ".doc", ".docx")
+# FIC's own limit is not documented: this only keeps a wrong file out of memory
+MAX_ATTACHMENT_BYTES = 20 * 1024 * 1024
+ATTACHMENT_TIMEOUT = 60
 SELF_INVOICE_PAYMENT_METHOD = "MP05"
 SELF_INVOICE_DESCRIPTION = "integrazione/autofattura per acquisto servizi dall'estero"
 
 ACCESS_TOKEN = os.getenv("FIC_ACCESS_TOKEN", "")
 COMPANY_ID = int(os.getenv("FIC_COMPANY_ID", "0"))
 SENDER_EMAIL = os.getenv("FIC_SENDER_EMAIL", "")
+# the only folder attachments are read from: empty, or not absolute, means off
+ATTACHMENTS_DIR = os.getenv("FIC_ATTACHMENTS_DIR", "")
 
 configuration = fic.Configuration()
 configuration.access_token = ACCESS_TOKEN
@@ -686,6 +694,47 @@ def _failure_reason(e):
         print("".join(traceback.format_exception(e)), file=sys.stderr)
         return f"{type(e).__name__}, il dettaglio è nel log del server"
     return " ".join(str(x) for x in (type(e).__name__, e.status, e.reason, e.body or e.data) if x)
+
+
+def _read_attachment(path):
+    """The file to attach, as ((name, content), error). The path comes from a
+    tool call, so only files inside ATTACHMENTS_DIR are read, once symlinks and
+    `..` are resolved. No message carries a local path."""
+    folder = os.path.expanduser(ATTACHMENTS_DIR)
+    # Claude Desktop leaves "${user_config...}" here when the field is empty
+    if not os.path.isabs(folder):
+        return None, ("Allegati non attivi: imposta la cartella delle fatture nelle impostazioni "
+                      "dell'estensione (Attachments folder) o in FIC_ATTACHMENTS_DIR.")
+    folder = Path(folder).resolve()
+    if not folder.is_dir():
+        return None, "La cartella degli allegati impostata non esiste."
+    if not isinstance(path, str) or not path.strip():
+        return None, "attachment_path non valido: serve il nome di un file nella cartella degli allegati."
+    try:
+        target = (folder / os.path.expanduser(path)).resolve()
+        inside = target.is_relative_to(folder)
+    except (OSError, RuntimeError, ValueError):
+        inside = False
+    if not inside:
+        return None, "attachment_path è fuori dalla cartella degli allegati: sposta lì il file."
+    if target.suffix.lower() not in ATTACHMENT_EXTENSIONS:
+        return None, f"Tipo di file non accettato: FattureInCloud accetta {', '.join(ATTACHMENT_EXTENSIONS)}."
+    try:
+        # before the open: opening a pipe would block the server
+        if not target.is_file():
+            return None, "Il file da allegare non c'è nella cartella degli allegati."
+        with target.open("rb") as f:
+            content = f.read(MAX_ATTACHMENT_BYTES + 1)
+    except OSError as e:
+        return None, f"Il file da allegare non si può leggere ({_failure_reason(e)})."
+    if not content:
+        return None, "Il file da allegare è vuoto."
+    if len(content) > MAX_ATTACHMENT_BYTES:
+        return None, f"Il file da allegare supera {MAX_ATTACHMENT_BYTES // 1024 ** 2} MB."
+    # some programs write a few bytes before the header
+    if target.suffix.lower() == ".pdf" and b"%PDF" not in content[:1024]:
+        return None, "Il file da allegare ha estensione .pdf ma non è un PDF."
+    return (target.name, content), None
 
 
 def _verify_e_invoice(document_id):

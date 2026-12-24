@@ -46,6 +46,7 @@
         "FIC_ACCESS_TOKEN": "${user_config.api_token}",
         "FIC_COMPANY_ID": "${user_config.company_id}",
         "FIC_SENDER_EMAIL": "${user_config.sender_email}",
+        "FIC_ATTACHMENTS_DIR": "${user_config.attachments_dir}",
         "FIC_UPDATE_CHECK": "${user_config.update_check}"
       }
     }
@@ -69,6 +70,12 @@
       "type": "string",
       "title": "Sender Email (optional)",
       "description": "Mailbox used as sender by the send_email tool when sending courtesy copies of invoices. Leave empty if you don't plan to use send_email.",
+      "required": false
+    },
+    "attachments_dir": {
+      "type": "directory",
+      "title": "Attachments folder (optional)",
+      "description": "The only folder, subfolders included, from which supplier invoices can be read and attached to received documents. Leave empty to turn attachments off.",
       "required": false
     },
     "update_check": {

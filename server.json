@@ -36,6 +36,13 @@
           "isRequired": false,
           "format": "string",
           "isSecret": false
+        },
+        {
+          "name": "FIC_ATTACHMENTS_DIR",
+          "description": "The only folder from which files can be attached to received documents. Unset turns attachments off",
+          "isRequired": false,
+          "format": "filepath",
+          "isSecret": false
         }
       ]
     }

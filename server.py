@@ -737,6 +737,19 @@ def _read_attachment(path):
     return (target.name, content), None
 
 
+def _upload_attachment(file):
+    """Uploads (name, content) and returns (token, error). The name travels with
+    the content: without its extension FIC refuses the file."""
+    try:
+        response = received_api.upload_received_document_attachment(
+            company_id=COMPANY_ID, filename=file[0], attachment=file,
+            _request_timeout=ATTACHMENT_TIMEOUT)
+        token = response.data.attachment_token
+    except Exception as e:
+        return None, f"Caricamento dell'allegato non riuscito ({_failure_reason(e)})."
+    return (token, None) if token else (None, "FattureInCloud non ha confermato il caricamento dell'allegato.")
+
+
 def _verify_e_invoice(document_id):
     """FIC's own check of the e-invoice XML. Returns (valid, errors): True;
     False with what to correct; None, with the reason, when there is no
@@ -1900,7 +1913,7 @@ async def list_tools():
         ),
         Tool(
             name="create_received_document",
-            description="Crea documento passivo (fattura ricevuta, NDC ricevuta, DDT, autofattura) registrando una spesa. type self_invoice registra solo la copia ricevuta: per emettere un TD17 usa create_self_invoice. IMPORTANTE: Chiedere conferma all'utente prima di eseguire.",
+            description="Crea documento passivo (fattura ricevuta, NDC ricevuta, DDT, autofattura) registrando una spesa. type self_invoice registra solo la copia ricevuta: per emettere un TD17 usa create_self_invoice. Con attachment_path allega il file originale del fornitore, utile per le fatture estere che non passano dallo SDI: indicarne il nome all'utente quando si chiede conferma. Se la risposta riporta un warning, riferirlo e non registrare di nuovo la spesa. IMPORTANTE: Chiedere conferma all'utente prima di eseguire.",
             inputSchema={
                 "type": "object",
                 "properties": {
@@ -1923,7 +1936,8 @@ async def list_tools():
                     "payment_account": {
                         "type": ["string", "integer"],
                         "description": "Conto del pagamento: id numerico o nome (vedi list_payment_accounts). Richiede paid_date"
-                    }
+                    },
+                    "attachment_path": {"type": "string", "minLength": 1, "description": "File da allegare (opzionale): nome o percorso dentro la cartella degli allegati scelta nelle impostazioni. Un file trascinato in chat non è raggiungibile: va salvato lì"}
                 },
                 "required": ["supplier_name", "amount_net"]
             },
@@ -3287,6 +3301,12 @@ async def call_tool(name: str, arguments: dict) -> list[TextContent]:
             return [TextContent(type="text", text=json.dumps(result, indent=2, ensure_ascii=False))]
 
         elif name == "create_received_document":
+            file = None
+            # first: the checks below may already read the registries from FIC
+            if arguments.get("attachment_path") is not None:
+                file, file_error = _read_attachment(arguments["attachment_path"])
+                if file_error:
+                    return _error(file_error)
             cost_center = arguments.get("cost_center")
             if cost_center:
                 known = fetch_cost_centers(company_id=COMPANY_ID)
@@ -3370,10 +3390,21 @@ async def call_tool(name: str, arguments: dict) -> list[TextContent]:
             if cost_center:
                 body_data["rc_center"] = cost_center
 
-            response = received_api.create_received_document(
-                company_id=COMPANY_ID,
-                create_received_document_request={"data": body_data}
-            )
+            if file:
+                body_data["attachment_token"], upload_error = _upload_attachment(file)
+                if upload_error:
+                    return _error(f"{upload_error} La spesa non è stata creata.")
+            try:
+                response = received_api.create_received_document(
+                    company_id=COMPANY_ID,
+                    create_received_document_request={"data": body_data}
+                )
+            except Exception as e:
+                # only a 4xx says for sure that nothing was created
+                if not file or (isinstance(e, ApiException) and 400 <= (e.status or 0) < 500):
+                    raise
+                return _error(f"Creazione senza una risposta certa ({_failure_reason(e)}): la spesa può "
+                              "esserci già. Cercala con list_received_documents prima di riprovare.")
             d = response.data.to_dict()
             result = {
                 "success": True,
@@ -3426,6 +3457,22 @@ async def call_tool(name: str, arguments: dict) -> list[TextContent]:
             else:
                 result["warning"] = ("Il documento creato non riporta scadenze: verifica il "
                                      "pagamento dal pannello FattureInCloud.")
+            if file:
+                result["attachment_name"] = file[0]
+                try:
+                    result["attachment"] = bool(received_api.get_received_document(
+                        company_id=COMPANY_ID, document_id=d["id"], fieldset="detailed"
+                    ).data.attachment_url)
+                except Exception as e:
+                    print(f"[{name}] rilettura fallita dopo la creazione: {e!r}", file=sys.stderr)
+                    result["attachment"] = None
+                if not result["attachment"]:
+                    missing = ("La spesa è registrata, ma senza allegato: non registrarla di nuovo, "
+                               "aggiungi il file con update_received_document."
+                               if result["attachment"] is False else
+                               "La spesa è registrata, ma non si è potuto verificare l'allegato: non "
+                               "registrarla di nuovo, controlla dal pannello FattureInCloud.")
+                    result["warning"] = " ".join(filter(None, (result.get("warning"), missing)))
             return [TextContent(type="text", text=json.dumps(result, indent=2, ensure_ascii=False))]
 
         elif name == "update_received_document":

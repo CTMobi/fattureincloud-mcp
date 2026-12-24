@@ -145,3 +145,95 @@ def test_manifest_passes_one_optional_folder():
     assert not option.get("multiple"), "Claude Desktop does not expand a list inside env"
     assert (manifest["server"]["mcp_config"]["env"]["FIC_ATTACHMENTS_DIR"]
             == "${user_config.attachments_dir}")
+
+
+def test_upload_sends_name_and_content(server_module):
+    """Through the real SDK method: the content alone would travel without an extension."""
+    client = server_module.received_api.api_client
+    with patch.object(client, "call_api", side_effect=ApiException(status=422, reason="No")) as call:
+        token, error = server_module._upload_attachment(("a.pdf", PDF))
+    assert token is None and "422" in error
+    assert call.call_args.args[4] == [("filename", "a.pdf"), ("attachment", ("a.pdf", PDF, "application/pdf"))]
+    assert call.call_args.kwargs["_request_timeout"] == 60
+
+
+# --- create_received_document
+
+NEW = {"supplier_name": "Acme Ltd", "amount_net": 10, "date": "2026-01-10"}
+RATE = {"id": 3, "amount": 10.0, "due_date": "2026-01-10", "status": "not_paid"}
+
+
+def _doc(**over):
+    return ReceivedDocument.from_dict({
+        "id": 99, "type": "expense", "invoice_number": "N-1", "e_invoice": False,
+        "amount_net": 10.0, "amount_vat": 0.0, "entity": {"id": 7, "name": "Acme Ltd"},
+        "payments_list": [RATE], **over})
+
+
+def _create(server, fic, created=None, stored=None, **arguments):
+    fic.create_received_document.side_effect = [created or MagicMock(data=_doc())]
+    fic.get_received_document.side_effect = [stored or MagicMock(data=_doc(attachment_url=URL))]
+    return _call(server, "create_received_document", **{**NEW, "attachment_path": "a.pdf", **arguments})
+
+
+def _created_body(fic):
+    return fic.create_received_document.call_args.kwargs["create_received_document_request"]["data"]
+
+
+def test_create_attaches_the_file(server_module, fic):
+    out = _create(server_module, fic)
+    assert out["success"] and out["attachment"] is True and out["attachment_name"] == "a.pdf"
+    assert "warning" not in out and URL not in json.dumps(out)
+    upload = fic.upload_received_document_attachment
+    assert upload.call_args.kwargs["attachment"] == ("a.pdf", PDF) and upload.call_count == 1
+    assert _created_body(fic)["attachment_token"] == "tok"
+
+
+def test_create_without_a_file_is_unchanged(server_module, fic):
+    out = _create(server_module, fic, attachment_path=None)
+    assert out["success"] and "attachment" not in out and "attachment_name" not in out
+    assert "attachment_token" not in _created_body(fic)
+    assert [c[0] for c in fic.method_calls] == ["create_received_document"]
+
+
+def test_create_checks_the_file_before_any_call(server_module, fic):
+    with patch.object(server_module, "fetch_cost_centers") as centers, \
+         patch.object(server_module, "resolve_payment_account") as account:
+        out = _create(server_module, fic, attachment_path="assente.pdf", cost_center="X",
+                      paid_date="2026-01-10", payment_account=1)
+    assert out["success"] is False
+    assert not (centers.called or account.called or fic.method_calls)
+
+
+@pytest.mark.parametrize("failure", [ApiException(status=422, reason="Extension not valid"), None])
+def test_create_stops_when_the_upload_fails(server_module, fic, failure):
+    fic.upload_received_document_attachment.side_effect = failure
+    fic.upload_received_document_attachment.return_value.data.attachment_token = None
+    out = _create(server_module, fic)
+    assert out["success"] is False and "La spesa non è stata creata" in out["error"]
+    assert not fic.create_received_document.called
+
+
+@pytest.mark.parametrize("failure, doubtful", [
+    (ApiException(status=422, reason="No"), False),
+    (ApiException(status=502, reason="Bad Gateway"), True),
+    (ConnectionResetError("/percorso/locale"), True),
+])
+def test_create_that_fails_after_the_upload(server_module, fic, failure, doubtful):
+    out = _create(server_module, fic, created=failure)
+    assert out["success"] is False and fic.create_received_document.call_count == 1
+    assert ("list_received_documents" in out["error"]) is doubtful
+    assert "/percorso" not in out["error"]
+
+
+@pytest.mark.parametrize("stored, value, text", [
+    (MagicMock(data=_doc()), False, "update_received_document"),
+    (RuntimeError("boom"), None, "verificare"),
+])
+def test_create_without_a_confirmed_attachment(server_module, fic, stored, value, text):
+    # the installment stored differs too: its warning must survive
+    created = MagicMock(data=_doc(payments_list=[{**RATE, "amount": 5.0}]))
+    out = _create(server_module, fic, created=created, stored=stored)
+    assert out["success"] is True and out["attachment"] is value
+    assert "La rata salvata differisce" in out["warning"] and text in out["warning"]
+    assert "non registrarla di nuovo" in out["warning"]

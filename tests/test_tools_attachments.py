@@ -15,6 +15,7 @@ from fattureincloud_python_sdk.models.received_document import ReceivedDocument
 
 PDF = b"%PDF-1.4 prova"
 URL = "https://example.invalid/a.pdf"
+UPLOADED = "tok"
 
 
 def _load(monkeypatch, tmp_path, folder):
@@ -44,7 +45,7 @@ def server_module(tmp_path, monkeypatch, folder):
 def fic(server_module):
     """Every received-documents call, mocked: a test that expects none asserts on `method_calls`."""
     api = MagicMock()
-    api.upload_received_document_attachment.return_value.data.attachment_token = "tok"
+    api.upload_received_document_attachment.return_value.data.attachment_token = UPLOADED
     with patch.object(server_module, "received_api", api):
         yield api
 
@@ -65,6 +66,16 @@ def test_reads_a_file_by_name_or_by_path(server_module, folder):
 def test_the_name_sent_is_the_one_of_the_resolved_file(server_module, folder):
     (folder / "link.pdf").symlink_to("a.pdf")
     assert server_module._read_attachment("link.pdf")[0][0] == "a.pdf"
+
+
+def test_dots_after_a_link_start_from_where_it_leads(monkeypatch, server_module, folder, tmp_path):
+    """Read as text, `alias/..` is another folder: another invoice would be attached."""
+    (folder / "2026" / "12").mkdir(parents=True)
+    (folder / "2026" / "a.pdf").write_bytes(PDF + b" 2026")
+    (folder / "alias").symlink_to("2026/12")
+    assert server_module._read_attachment("alias/../a.pdf")[0] == ("a.pdf", PDF + b" 2026")
+    server = _load(monkeypatch, tmp_path, f"{folder}/alias/..")
+    assert server._read_attachment("a.pdf")[0] == ("a.pdf", PDF + b" 2026")
 
 
 @pytest.mark.parametrize("value", ["", "Fatture", "${user_config.attachments_dir}"])
@@ -100,7 +111,7 @@ def test_outside_the_folder_the_answer_never_changes(server_module, folder, tmp_
 
 
 def test_outside_the_folder_nothing_is_looked_up(server_module, folder, tmp_path, monkeypatch):
-    """On Windows, resolving `\\\\host\\share` is enough to log in to that host."""
+    """On Windows, resolving a network path is enough to log in to that host."""
     seen, resolve = [], Path.resolve
     monkeypatch.setattr(Path, "resolve", lambda self, **kw: seen.append(self) or resolve(self, **kw))
     for path in ("//host/share/a.pdf", str(tmp_path / "Altro" / "a.pdf"), "../Altro/a.pdf"):
@@ -195,7 +206,7 @@ def test_create_attaches_the_file(server_module, fic):
     assert "warning" not in out and URL not in json.dumps(out)
     upload = fic.upload_received_document_attachment
     assert upload.call_args.kwargs["attachment"] == ("a.pdf", PDF) and upload.call_count == 1
-    assert _created_body(fic)["attachment_token"] == "tok"
+    assert _created_body(fic)["attachment_token"] == UPLOADED
 
 
 def test_create_does_not_wait_forever_for_the_check(server_module, fic):
@@ -274,7 +285,7 @@ def test_update_attaches_the_file_alone(server_module, fic):
     assert out["success"] and out["changes"] == {} and "warning" not in out
     assert out["attachment"] is True and out["attachment_name"] == "a.pdf"
     sent = _sent(fic)
-    assert sent["attachment_token"] == "tok" and sent["entity"]["id"] == 7
+    assert sent["attachment_token"] == UPLOADED and sent["entity"]["id"] == 7
     assert sent["payments_list"][0]["id"] == 3
     assert "invoice_number" not in sent and "items_list" not in sent
 
@@ -283,7 +294,7 @@ def test_update_attaches_the_file_with_a_number(server_module, fic):
     out = _update(server_module, fic, _doc(), _doc(attachment_url=URL, invoice_number="N-2"),
                   invoice_number="N-2")
     assert out["changes"] == {"invoice_number": {"old": "N-1", "new": "N-2"}} and out["attachment"] is True
-    assert _sent(fic)["invoice_number"] == "N-2" and _sent(fic)["attachment_token"] == "tok"
+    assert _sent(fic)["invoice_number"] == "N-2" and _sent(fic)["attachment_token"] == UPLOADED
 
 
 @pytest.mark.parametrize("before, arguments, expected", [

@@ -708,15 +708,16 @@ def _read_attachment(path):
     if not os.path.isabs(folder):
         return None, ("Allegati non attivi: imposta la cartella delle fatture nelle impostazioni "
                       "dell'estensione (Attachments folder) o in FIC_ATTACHMENTS_DIR.")
-    folder = Path(os.path.normpath(folder))
-    root = folder.resolve()
+    root = Path(folder).resolve()
     if not root.is_dir():
         return None, "La cartella degli allegati impostata non esiste."
     if not isinstance(path, str) or not path.strip():
         return None, "attachment_path non valido: serve il nome di un file nella cartella degli allegati."
-    target = Path(os.path.normpath(folder / os.path.expanduser(path)))
-    # on the text first: on Windows, resolving \\host\share already logs in to that host
-    inside = target.is_relative_to(folder) or target.is_relative_to(root)
+    target = root / os.path.expanduser(path)
+    text = Path(os.path.normpath(target))
+    # on the text first: on Windows, resolving \\host\share already logs in to that host.
+    # Only for this check: normpath would send `link/..` to another folder
+    inside = text.is_relative_to(root) or text.is_relative_to(os.path.normpath(folder))
     if inside:
         try:
             target = target.resolve()

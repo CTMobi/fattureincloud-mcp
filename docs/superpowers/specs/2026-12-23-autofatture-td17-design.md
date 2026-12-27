@@ -39,8 +39,9 @@ del giro:
 - Creare un TD17 senza una spesa già registrata. È più stretto della issue, che
   ammetteva fornitore e importi passati a mano: la spesa si registra comunque, e leggerla
   evita di ricopiare importi. Vale anche per una fattura saldata per intero con un credito,
-  che non genera addebiti: prima si registra la spesa con `create_received_document` e
-  `paid_date`, senza `payment_account`. Così resta tracciata e non compare come debito.
+  che non genera addebiti: prima si registra la spesa con `create_received_document`,
+  `paid_date` e un `payment_account` dedicato ai crediti, creato dal pannello. Così resta
+  tracciata e non compare come debito; senza conto FattureInCloud la lascia da pagare.
   L'importo da registrare è una scelta contabile, di solito quello della fattura; se è
   diverso dall'imponibile, si passa `amount_net` a `create_self_invoice`.
 - Correggere numero o fornitore di una spesa già registrata: è la issue 22, un tool a sé.
@@ -368,9 +369,9 @@ nome file, eventuale errore di importazione. Comprende le fatture passive normal
 - La prova della bozza si fa prima del merge, perché può cambiare `send_to_sdi`. Gira dal
   checkout, nel terminale di chi ha il token: il connettore FattureInCloud di una sessione
   esegue la release installata, non la modifica.
-- Prova dal vivo su una spesa saldata con un credito: registrata con `paid_date` e senza
-  conto, deve risultare pagata. Il codice lo permette già, come FIC la tratti non è
-  verificato. Se la rifiuta o la lascia aperta, si rivede il vincolo della spesa.
+- Prova dal vivo fatta il 2026-12-27 con una spesa finta, come quella saldata con un
+  credito: con `paid_date` e senza conto FIC la accetta, ma la lascia da pagare. Serve
+  quindi un conto dedicato, creato dal pannello.
 
 ## Lasciato a chi implementa
 

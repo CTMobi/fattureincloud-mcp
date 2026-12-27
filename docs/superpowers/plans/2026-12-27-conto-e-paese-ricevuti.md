@@ -25,6 +25,7 @@
 - Se il fornitore è un altro e si passa il paese, `country` non compare in `removed_supplier_fields`, nemmeno quando è lo stesso di prima: è un dato inviato, non uno perso.
 - In creazione `supplier_country` c'è sempre nella risposta, `null` se FattureInCloud non lo riporta.
 - L'avviso per la spesa rimasta da pagare dice anche di non registrarla di nuovo.
+- Il confronto di `set_payment` riguarda solo lo stato della rata: se su una rata già pagata FattureInCloud ignorasse una data o un conto nuovi, non lo segnala. `payments` li mostra riletti.
 
 ## Review Focus
 
@@ -317,6 +318,13 @@ def test_update_reports_a_country_not_saved(server_module, countries):
     assert "senza che fosse richiesto" not in result["warning"]
 
 
+def test_update_reports_a_code_left_from_the_old_country(server_module, countries):
+    before = _doc(entity={**ACME, "country": "Italia", "country_iso": "IT"})
+    result, _ = _update(server_module, before, _doc(entity={**GERMAN, "country_iso": "IT"}),
+                        supplier_country="DE")
+    assert "entity.country_iso" in result["warning"]
+
+
 @pytest.mark.parametrize("old_country", ["Italia", "Germania"])
 def test_a_new_supplier_with_its_country(server_module, countries, old_country):
     """Anche se è lo stesso paese del vecchio fornitore, non è un dato rimasto."""
@@ -327,7 +335,7 @@ def test_a_new_supplier_with_its_country(server_module, countries, old_country):
     assert "country" not in result["removed_supplier_fields"] and "warning" not in result
 ```
 
-- [ ] **Step 2: vederli fallire** — `uv run --frozen --with pytest pytest -q tests/test_tools_received.py`. Expected: 22 falliti, i nuovi; i 103 di prima passano.
+- [ ] **Step 2: vederli fallire** — `uv run --frozen --with pytest pytest -q tests/test_tools_received.py`. Expected: 23 falliti, i nuovi; i 103 di prima passano.
 
 - [ ] **Step 3: elenco e ricerca**
 
@@ -345,16 +353,16 @@ Se `supplier_country` non è `None` si risolve prima del corpo e del caricamento
 
 - [ ] **Step 5: modifica**
 
-- `_CORRECTABLE_FIELDS` e `_correctable_values` hanno anche `supplier_country`, letto da `entity["country"]`. Il valore si risolve subito dopo i controlli sul testo, prima di leggere il documento.
+- `_CORRECTABLE_FIELDS` e `_correctable_values` hanno anche `supplier_country`, letto da `entity["country"]`. Il valore si risolve subito dopo i controlli sul testo, prima di leggere il documento, e in `wanted` va il nome risolto ("Germania"), non quello passato ("DE").
 - `_corrected_supplier`: il paese non entra nella scelta tra stesso fornitore e fornitore nuovo. Si aggiunge ai dati inviati dopo quella scelta, quindi non risulta tra i `removed`. Se il fornitore resta lo stesso e il paese cambia, `country_iso` si toglie dall'`entity`.
-- `_received_update_warnings`: se `supplier_country` è in `wanted`, `explained` vale `{"country", "country_iso"}`. Il paese è già controllato tra i valori richiesti, e il codice lo ricava FattureInCloud.
+- `_received_update_warnings`: se `supplier_country` è in `wanted`, `explained` contiene `country`, già controllato tra i valori richiesti. Contiene anche `country_iso`, che ricava FattureInCloud, salvo quando il paese è cambiato e il codice è rimasto quello di prima: in quel caso si segnala. Il confronto usa solo le due letture del documento, non l'elenco dei paesi, che dopo la scrittura potrebbe non essere leggibile.
 - L'avviso sul paese non richiesto finisce con "se è sbagliato, ripeti la chiamata con supplier_country."
 
 - [ ] **Step 6: schemi**
 
 `supplier_country`, `{"type": "string", "minLength": 1}`, facoltativo in entrambi. Descrizione: "Paese del fornitore: nome italiano (Germania) o codice ISO (DE)", poi in creazione "Passarlo per i fornitori esteri: senza, FattureInCloud mette Italia". `update_received_document` "Corregge numero fattura, nome, partita IVA e paese del fornitore", e dove parla del fornitore nuovo dice di passare anche `supplier_country` se è estero.
 
-- [ ] **Step 7: vederli passare** — stesso comando dello step 2, 125 verdi.
+- [ ] **Step 7: vederli passare** — stesso comando dello step 2, 126 verdi.
 
 - [ ] **Step 8: commit** — `feat: supplier_country su create_received_document e update_received_document`
 

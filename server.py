@@ -188,6 +188,36 @@ def fetch_payment_accounts(*, company_id):
     return accounts
 
 
+@cache.cached("countries", ttl=timedelta(hours=24))
+def fetch_countries(*, company_id):
+    """The countries FIC accepts (`/info/detailed_countries`), the same for
+    every company. Used to resolve `supplier_country` by name or by code."""
+    # no fallback to []: an outage would read as an unknown country
+    return [c.to_dict() for c in info_api.list_detailed_countries().data or []]
+
+
+def resolve_country(value):
+    """Resolve a `supplier_country` argument to the Italian name, the only one
+    `entity.country` accepts. Returns (name, error_message).
+
+    The two codes of a country may differ (Greece is GR and EL): the first
+    field that matches wins, so only a code repeated within it is ambiguous."""
+    countries, wanted = fetch_countries(company_id=COMPANY_ID), _text_key(value)
+    if not countries:
+        return None, ("L'elenco dei paesi (/info/detailed_countries) è vuoto: supplier_country "
+                      "non si può verificare.")
+    for field in ("name", "iso", "fiscal_iso"):
+        # some countries have no code: an empty key matches none of them
+        names = sorted({c["name"] for c in countries if wanted and _text_key(c.get(field)) == wanted})
+        if len(names) > 1:
+            return None, (f"supplier_country '{value}' indica più paesi: passa il nome, uno tra "
+                          f"{', '.join(names)}.")
+        if names:
+            return names[0], None
+    return None, (f"supplier_country '{value}' non riconosciuto: passa il nome italiano del paese, "
+                  "per esempio Germania, o il suo codice ISO, per esempio DE.")
+
+
 def resolve_payment_account(value):
     """Resolve a `payment_account` argument (numeric id or account name)
     against the cached account list. Returns (account, error_message).
@@ -371,11 +401,12 @@ def _same_supplier(a, b):
             or _same_vat_number(a.get("vat_number"), b.get("vat_number")))
 
 
-def _corrected_supplier(stored, name, vat_number):
+def _corrected_supplier(stored, name, vat_number, country=None):
     """The `entity` to send for a corrected supplier, as (entity, removed
     fields, error). The stored data (id, address, tax code) is kept while the
     supplier is still the same company, and dropped when the call clearly names
-    another one. A doubtful call is refused: what is dropped cannot be rebuilt."""
+    another one. A doubtful call is refused: what is dropped cannot be rebuilt.
+    `country` is only written: it says nothing about who the supplier is."""
     stored = stored or {}
     passed = {k: v for k, v in (("name", name), ("vat_number", vat_number)) if v is not None}
     stored_name, stored_vat = _text_key(stored.get("name")), _text_key(stored.get("vat_number"))
@@ -403,8 +434,13 @@ def _corrected_supplier(stored, name, vat_number):
     else:
         keep = False
 
+    if country is not None:
+        passed["country"] = country
     if keep:
-        return {**stored, **passed}, [], None
+        entity = {**stored, **passed}
+        if entity.get("country") != stored.get("country"):
+            entity.pop("country_iso", None)  # it would contradict the new name
+        return entity, [], None
     removed = sorted(k for k, v in stored.items()
                      if k not in passed and k not in _NOT_SUPPLIER_DATA and _text_key(v))
     if "id" in removed:
@@ -413,14 +449,15 @@ def _corrected_supplier(stored, name, vat_number):
     return passed, removed, None
 
 
-_CORRECTABLE_FIELDS = ("invoice_number", "supplier_name", "supplier_vat_number")
+_CORRECTABLE_FIELDS = ("invoice_number", "supplier_name", "supplier_vat_number", "supplier_country")
 
 
 def _correctable_values(doc):
-    """The three values `update_received_document` corrects, as stored."""
+    """The values `update_received_document` corrects, as stored."""
     entity = doc.get("entity") or {}
     return dict(zip(_CORRECTABLE_FIELDS, (
-        doc.get("invoice_number"), entity.get("name"), entity.get("vat_number"))))
+        doc.get("invoice_number"), entity.get("name"), entity.get("vat_number"),
+        entity.get("country"))))
 
 
 def _received_update_warnings(before, after, entity, wanted, removed):
@@ -461,6 +498,12 @@ def _received_update_warnings(before, after, entity, wanted, removed):
     # data nor an unexplained change, but wrong for a foreign one
     country = None if _text_key(entity.get("country")) else new_entity.get("country")
     explained = {"country"} if country else set()
+    if "supplier_country" in wanted:
+        explained = {"country"}  # checked above
+        # FIC derives the code: it is wrong only when the old one outlives its country
+        if (new_entity.get("country_iso") != old_entity.get("country_iso")
+                or "supplier_country" in not_saved):
+            explained.add("country_iso")
 
     leftover = [k for k in removed if k not in explained and new_entity.get(k) == old_entity.get(k)]
 
@@ -492,7 +535,7 @@ def _received_update_warnings(before, after, entity, wanted, removed):
         warnings.append("Verifica il documento dal pannello FattureInCloud.")
     if country:
         warnings.append(f"Il paese del fornitore non era nella richiesta e sul documento risulta "
-                        f"{country}: se è sbagliato, correggilo dal pannello FattureInCloud.")
+                        f"{country}: se è sbagliato, ripeti la chiamata con supplier_country.")
     return warnings
 
 
@@ -1930,6 +1973,7 @@ async def list_tools():
                 "properties": {
                     "supplier_name": {"type": "string", "minLength": 1, "description": "Nome/Ragione sociale del fornitore"},
                     "supplier_vat_number": {"type": "string", "description": "Partita IVA del fornitore (opzionale)"},
+                    "supplier_country": {"type": "string", "minLength": 1, "description": "Paese del fornitore: nome italiano (Germania) o codice ISO (DE). Passarlo per i fornitori esteri: senza, FattureInCloud mette Italia"},
                     "type": {
                         "type": "string",
                         "enum": list(RECEIVED_DOCUMENT_TYPES),
@@ -1957,12 +2001,13 @@ async def list_tools():
         Tool(
             name="update_received_document",
             description=(
-                "Corregge numero fattura, nome e partita IVA del fornitore di un documento ricevuto "
+                "Corregge numero fattura, nome, partita IVA e paese del fornitore di un documento ricevuto "
                 "già registrato, senza toccare importi, righe e rate. Con attachment_path allega il file "
                 "originale del fornitore: indicarne il nome all'utente quando si chiede conferma. Rifiuta i documenti arrivati "
                 "dallo SDI e quelli bloccati. Quando cambia il nome passare anche la partita IVA, "
                 "uguale o nuova: dice se il fornitore è un altro, e in quel caso id, indirizzo e altri "
-                "dati del vecchio si perdono e FattureInCloud mette Italia come paese. Se la risposta riporta un warning, riferirlo all'utente. "
+                "dati del vecchio si perdono e FattureInCloud mette Italia come paese: se è estero passare "
+                "anche supplier_country. Se la risposta riporta un warning, riferirlo all'utente. "
                 "IMPORTANTE: Chiedere sempre conferma all'utente prima di eseguire."
             ),
             inputSchema={
@@ -1972,6 +2017,7 @@ async def list_tools():
                     "invoice_number": {"type": "string", "minLength": 1, "description": "Numero della fattura del fornitore, salvato così com'è salvo gli spazi ai bordi"},
                     "supplier_name": {"type": "string", "minLength": 1, "description": "Ragione sociale del fornitore, come sulla fattura"},
                     "supplier_vat_number": {"type": "string", "minLength": 1, "description": "Partita IVA o identificativo fiscale estero del fornitore"},
+                    "supplier_country": {"type": "string", "minLength": 1, "description": "Paese del fornitore: nome italiano (Germania) o codice ISO (DE)"},
                     "attachment_path": {"type": "string", "minLength": 1, "description": "File da allegare (opzionale): nome o percorso dentro la cartella degli allegati scelta nelle impostazioni. Un file trascinato in chat non è raggiungibile: va salvato lì"},
                     "replace_attachment": {"type": "boolean", "description": "true per sostituire l'allegato già presente, solo su richiesta dell'utente: il vecchio file non si recupera da qui"}
                 },
@@ -3414,6 +3460,10 @@ async def call_tool(name: str, arguments: dict) -> list[TextContent]:
             entity = {"name": arguments["supplier_name"]}
             if arguments.get("supplier_vat_number"):
                 entity["vat_number"] = arguments["supplier_vat_number"]
+            if arguments.get("supplier_country") is not None:
+                entity["country"], country_error = resolve_country(arguments["supplier_country"])
+                if country_error:
+                    return _error(country_error)
 
             body_data = {
                 "type": doc_type,
@@ -3458,6 +3508,7 @@ async def call_tool(name: str, arguments: dict) -> list[TextContent]:
                 "type": d.get("type"),
                 "number": d.get("invoice_number"),
                 "supplier": d.get("entity", {}).get("name") if d.get("entity") else arguments["supplier_name"],
+                "supplier_country": (d.get("entity") or {}).get("country"),
                 "date": str(d.get("date", "")),
                 "amount_gross": _gross_of(d),
                 "message": f"Documento ricevuto creato (ID {d.get('id')}).",
@@ -3466,6 +3517,9 @@ async def call_tool(name: str, arguments: dict) -> list[TextContent]:
                 result["cost_center"] = cost_center
             # read back, not echoed: the response states what FIC stored
             warnings = []
+            if entity.get("country") and result["supplier_country"] != entity["country"]:
+                warnings.append(f"Paese del fornitore richiesto {entity['country']}, salvato "
+                                f"{result['supplier_country']}: verificalo dal pannello FattureInCloud.")
             stored = d.get("payments_list") or []
             if stored:
                 entry = _payment_entry(stored[0])
@@ -3545,6 +3599,10 @@ async def call_tool(name: str, arguments: dict) -> list[TextContent]:
                     return _error(f"{field} non valido: serve un testo con almeno una lettera o "
                                   "una cifra, senza a capo, tabulazioni o caratteri invisibili.")
                 wanted[field] = value.strip()
+            if "supplier_country" in wanted:
+                wanted["supplier_country"], country_error = resolve_country(wanted["supplier_country"])
+                if country_error:
+                    return _error(country_error)
             file, replace = None, arguments.get("replace_attachment") is True
             if arguments.get("attachment_path") is not None:
                 file, file_error = _read_attachment(arguments["attachment_path"])
@@ -3571,7 +3629,8 @@ async def call_tool(name: str, arguments: dict) -> list[TextContent]:
             if before.get("locked"):
                 return _error(f"Il documento {doc_id} è bloccato in FattureInCloud: non si può modificare.")
             entity, removed, supplier_error = _corrected_supplier(
-                before.get("entity"), wanted.get("supplier_name"), wanted.get("supplier_vat_number"))
+                before.get("entity"), wanted.get("supplier_name"), wanted.get("supplier_vat_number"),
+                wanted.get("supplier_country"))
             if supplier_error:
                 return _error(supplier_error)
             if file and before_doc.attachment_url and not replace:

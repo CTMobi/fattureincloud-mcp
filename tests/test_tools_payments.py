@@ -1236,11 +1236,12 @@ def test_set_payment_warns_when_the_document_comes_back_emptied(server_module):
 def test_set_payment_does_not_warn_on_a_normal_response(server_module):
     server = server_module
     doc = _issued_doc([_rate(1220.0, "2026-02-09")])
+    paid = _issued_doc([_rate(1220.0, "2026-02-09", "paid", paid_date="2026-02-05")])
 
     with patch.object(server.issued_api, "get_issued_document",
                       return_value=_doc_response(doc)), \
          patch.object(server.issued_api, "modify_issued_document",
-                      return_value=_doc_response(doc)):
+                      return_value=_doc_response(paid)):
         result = _run(server.call_tool("set_payment", {
             "document_id": 42, "document_type": "issued", "status": "paid",
         }))
@@ -4567,3 +4568,68 @@ def test_list_received_documents_query_matches_the_invoice_number(server_module,
             "list_received_documents", {"year": 2026, "query": query}))
 
     assert [d["id"] for d in json.loads(result[0].text)["documents"]] == ids
+
+
+# --- set_payment: requested against stored ----------------------------------
+# Without an account FattureInCloud answers 200 and leaves an expense unpaid.
+
+UNPAID = _rate(610.0, "2026-02-09")
+PAID = _rate(610.0, "2026-02-09", "paid", paid_date="2026-02-05", payment_account={"id": 110})
+
+
+def _pay_received(server, before, after, **arguments):
+    with patch.object(server.received_api, "get_received_document",
+                      return_value=_doc_response(_received_doc(before))), \
+         patch.object(server.received_api, "modify_received_document",
+                      return_value=_doc_response(after)):
+        out = _run(server.call_tool("set_payment", {
+            "document_id": 99, "document_type": "received", "status": "paid", **arguments}))
+    payload = json.loads(out[0].text)
+    assert payload["success"] is True
+    return payload["message"], payload.get("warning", "")
+
+
+def test_set_payment_without_an_account_does_not_claim_a_payment(server_module):
+    message, warning = _pay_received(server_module, [UNPAID], _received_doc([UNPAID]))
+    assert message == "Nessuna rata aggiornata sul documento #2026/123."
+    assert "payment_index 0" in warning and "payment_account" in warning
+
+
+def test_set_payment_replayed_on_a_paid_installment_does_not_warn(server_module):
+    message, warning = _pay_received(server_module, [PAID], _received_doc([PAID]))
+    assert message == "Pagamento registrato su 1 rata/e del documento #2026/123."
+    assert warning == ""
+
+
+def test_set_payment_all_names_only_the_installments_not_saved(server_module):
+    message, warning = _pay_received(server_module, [PAID, UNPAID], _received_doc([PAID, UNPAID]),
+                                     payment_index="all")
+    assert message == "Pagamento registrato su 1 di 2 rata/e del documento #2026/123."
+    assert "(payment_index 1)" in warning
+
+
+def test_set_payment_does_not_blame_an_account_that_was_sent(server_module):
+    _, warning = _pay_received(server_module, [UNPAID], _received_doc([UNPAID]), payment_account=110)
+    assert "payment_index 0" in warning and "senza conto" not in warning
+
+
+@pytest.mark.parametrize("after, message", [
+    (UNPAID, "Pagamento annullato su 1 rata/e del documento #2026/123."),
+    (PAID, "Nessuna rata aggiornata sul documento #2026/123."),
+])
+def test_set_payment_not_paid_reports_what_was_stored(server_module, after, message):
+    result, warning = _pay_received(server_module, [PAID], _received_doc([after]), status="not_paid")
+    assert result == message
+    assert "senza conto" not in warning and bool(warning) is (after is PAID)
+
+
+def test_set_payment_without_a_schedule_in_the_response_is_not_verified(server_module):
+    silent = {k: v for k, v in _received_doc([]).items() if k != "payments_list"}
+    message, warning = _pay_received(server_module, [UNPAID], silent)
+    assert message.startswith("Richiesta inviata") and "totali" in warning
+
+
+def test_set_payment_does_not_match_a_different_number_of_installments(server_module):
+    message, warning = _pay_received(server_module, [UNPAID], _received_doc([PAID, UNPAID]))
+    assert message.startswith("Richiesta inviata")
+    assert "Inviate 1 rate" in warning and "2" in warning

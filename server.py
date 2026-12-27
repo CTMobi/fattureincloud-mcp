@@ -1877,7 +1877,8 @@ async def list_tools():
                 "sulle scadenze del documento. Funziona anche su fatture già inviate allo SDI. "
                 "Rifiuta le autofatture: si paga la spesa originale del fornitore. "
                 "Se il documento ha più rate serve payment_index: l'indice della rata, oppure "
-                "\"all\" per saldarle tutte. IMPORTANTE: Chiedere sempre conferma all'utente prima di eseguire."
+                "\"all\" per saldarle tutte. Se la risposta riporta un warning, riferirlo all'utente. "
+                "IMPORTANTE: Chiedere sempre conferma all'utente prima di eseguire."
             ),
             inputSchema={
                 "type": "object",
@@ -1896,7 +1897,7 @@ async def list_tools():
                     "paid_date": {"type": "string", "description": "Data incasso/pagamento YYYY-MM-DD (default: oggi; su una rata già pagata resta la data registrata, così ripetere la chiamata non la sposta). Ignorata con status not_paid"},
                     "payment_account": {
                         "type": ["string", "integer"],
-                        "description": "Conto su cui registrare: id numerico o nome (vedi list_payment_accounts). Opzionale; ignorato con status not_paid"
+                        "description": "Conto su cui registrare: id numerico o nome (vedi list_payment_accounts). Serve se la rata non ha già un conto: senza, una spesa resta da pagare e una fattura emessa viene rifiutata da FattureInCloud. Ignorato con status not_paid"
                     },
                     "payment_index": {
                         "type": ["integer", "string"],
@@ -3210,6 +3211,7 @@ async def call_tool(name: str, arguments: dict) -> list[TextContent]:
             # the checks are independent, so they accumulate: assigning one
             # variable meant the last one to fire erased what the others found
             warnings = []
+            saved = None  # installments stored as requested; None when unknown
             if account_names is None and any("payment_account" in r for r in view):
                 warnings.append(
                     "Nomi dei conti non disponibili: l'anagrafica conti non è leggibile al "
@@ -3220,10 +3222,32 @@ async def call_tool(name: str, arguments: dict) -> list[TextContent]:
                 # simply not have been reported: the rows below are then the ones
                 # sent, and saying so is the difference from claiming they were read
                 warnings.append(
-                    "La risposta dell'API non riporta le scadenze: le rate qui sotto sono "
-                    "quelle inviate, non quelle rilette dal documento. Verificale dal "
+                    "La risposta dell'API non riporta le scadenze: le rate e i totali qui sotto "
+                    "vengono dalle rate inviate, non da quelle rilette. Verificali dal "
                     "pannello FattureInCloud."
                 )
+            elif len(stored) != len(payments):
+                warnings.append(
+                    f"Inviate {len(payments)} rate, il documento ne riporta {len(stored)}: non si "
+                    "può dire quali siano state salvate come richiesto. Verificale dal pannello "
+                    "FattureInCloud."
+                )
+            else:
+                # compared with the request, not with the previous state: a replay
+                # on a paid installment is fine. FIC answers 200 and leaves an
+                # expense unpaid when the installment has no account
+                saved = [i for i in targets if view[i]["status"] == status]
+                missing = [i for i in targets if i not in saved]
+                if missing:
+                    no_account = status == "paid" and any(
+                        not payments[i].get("payment_account") for i in missing)
+                    warnings.append(
+                        f"Rate non salvate come richiesto (payment_index "
+                        f"{', '.join(map(str, missing))}): "
+                        + ("FattureInCloud non registra un pagamento senza conto. Ripeti la "
+                           "chiamata con payment_account (vedi list_payment_accounts)."
+                           if no_account else "verificale dal pannello FattureInCloud.")
+                    )
             # these two compare against {} and [] on purpose, unlike the check on
             # payments_list above: an absent key makes the response assert nothing
             # — `counterparty` falls back to the document read a moment earlier,
@@ -3249,6 +3273,13 @@ async def call_tool(name: str, arguments: dict) -> list[TextContent]:
             counterparty = (updated.get("entity") or d.get("entity") or {}).get("name")
             verb = "Incasso" if doc_kind == "issued" else "Pagamento"
             azione = "registrato" if status == "paid" else "annullato"
+            if saved is None:
+                message = f"Richiesta inviata per il documento #{number}: stato delle rate da verificare."
+            elif not saved:
+                message = f"Nessuna rata aggiornata sul documento #{number}."
+            else:
+                count = len(saved) if len(saved) == len(targets) else f"{len(saved)} di {len(targets)}"
+                message = f"{verb} {azione} su {count} rata/e del documento #{number}."
             result = {
                 "success": True,
                 "id": d.get("id", doc_id),
@@ -3258,7 +3289,7 @@ async def call_tool(name: str, arguments: dict) -> list[TextContent]:
                 "payments": view,
                 "totale_pagato": round(totale_pagato, 2),
                 "residuo": round(residuo, 2),
-                "message": f"{verb} {azione} su {len(targets)} rata/e del documento #{number}.",
+                "message": message,
             }
             if nota_importo:
                 result["nota_importo"] = nota_importo

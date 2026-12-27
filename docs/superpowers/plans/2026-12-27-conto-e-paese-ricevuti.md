@@ -75,9 +75,12 @@ def _pay_received(server, before, after, **arguments):
 
 
 def test_set_payment_without_an_account_does_not_claim_a_payment(server_module):
-    message, warning = _pay_received(server_module, [UNPAID], _received_doc([UNPAID]))
+    message, warning = _pay_received(server_module, [UNPAID], _received_doc([UNPAID]),
+                                     paid_date="2026-02-05")
     assert message == "Nessuna rata aggiornata sul documento #2026/123."
     assert "payment_index 0" in warning and "payment_account" in warning
+    # the unpaid installment does not keep it: a retry without it would use today
+    assert "paid_date 2026-02-05" in warning
 
 
 def test_set_payment_replayed_on_a_paid_installment_does_not_warn(server_module):
@@ -115,6 +118,15 @@ def test_set_payment_without_a_schedule_in_the_response_is_not_verified(server_m
     assert message.startswith("Richiesta inviata") and "totali" in warning
 
 
+@pytest.mark.parametrize("status", ["paid", "not_paid"])
+def test_set_payment_without_a_status_in_the_response_is_not_verified(server_module, status):
+    """Lo schema ammette status null: non è una conferma, né un rifiuto."""
+    message, warning = _pay_received(
+        server_module, [UNPAID], _received_doc([_rate(610.0, "2026-02-09", None)]), status=status)
+    assert message.startswith("Richiesta inviata")
+    assert "non riporta lo stato" in warning and "senza conto" not in warning
+
+
 def test_set_payment_does_not_match_a_different_number_of_installments(server_module):
     message, warning = _pay_received(server_module, [UNPAID], _received_doc([PAID, UNPAID]))
     assert message.startswith("Richiesta inviata")
@@ -128,7 +140,7 @@ def test_set_payment_does_not_match_a_different_number_of_installments(server_mo
 - [ ] **Step 3: vederli fallire**
 
 Run: `uv run --frozen --with pytest pytest -q tests/test_tools_payments.py -k set_payment`
-Expected: 6 falliti, tutti tra quelli nuovi. Passano già la ripetizione su una rata pagata e l'annullamento riuscito.
+Expected: 8 falliti, tutti tra quelli nuovi. Passano già la ripetizione su una rata pagata e l'annullamento riuscito.
 
 - [ ] **Step 4: implementare il confronto**
 
@@ -138,7 +150,8 @@ Dopo la costruzione di `view`, accanto agli altri avvisi, `saved` è la lista de
 | --- | --- | --- |
 | `stored is None` | `None` | quello di oggi, con "le rate e i totali qui sotto vengono dalle rate inviate, non da quelle rilette" |
 | `len(stored) != len(payments)` | `None` | "Inviate {n} rate, il documento ne riporta {m}: non si può dire quali siano state salvate come richiesto. Verificale dal pannello FattureInCloud." |
-| rate mancanti, almeno una inviata pagata e senza conto, né passato né già salvato sulla rata | lista | "Rate non salvate come richiesto (payment_index {i, j}): FattureInCloud non registra un pagamento senza conto. Ripeti la chiamata solo per queste rate, una per payment_index, con payment_account (vedi list_payment_accounts)." |
+| una rata richiesta torna senza `status` (lo schema lo ammette) | `None` | "La risposta dell'API non riporta lo stato di tutte le rate: quelle senza stato qui sotto figurano not_paid. Verificale dal pannello FattureInCloud." |
+| rate mancanti, almeno una inviata pagata e senza conto, né passato né già salvato sulla rata | lista | "Rate non salvate come richiesto (payment_index {i, j}): FattureInCloud non registra un pagamento senza conto. Ripeti la chiamata solo per queste rate, una per payment_index, con paid_date {data inviata} e payment_account (vedi list_payment_accounts)." |
 | rate mancanti negli altri casi | lista | "Rate non salvate come richiesto (payment_index {i, j}): verificale dal pannello FattureInCloud." |
 
 `message`:
@@ -176,13 +189,19 @@ def test_create_received_document_paid_without_an_account_says_it_is_unpaid(serv
     # without it set_payment would register the payment as of today
     assert "paid_date 2025-12-14" in payload["warning"]
     assert "differisce" not in payload["warning"]
+
+
+def test_create_received_document_without_a_stored_status_does_not_say_it_is_unpaid(server_module):
+    payload, _ = _create_received(
+        server_module, _created_received([_rate(13.12, "2025-12-14", None)]), paid_date="2025-12-14")
+    assert "differisce" in payload["warning"] and "rimasta da pagare" not in payload["warning"]
 ```
 
 - [ ] **Step 2: vederlo fallire** — `uv run --frozen --with pytest pytest -q tests/test_tools_payments.py -k create_received`. Expected: 1 fallito, "set_payment" non è nell'avviso.
 
 - [ ] **Step 3: implementare**
 
-I tre punti che oggi scrivono `result["warning"]` aggiungono alla lista `warnings`. Se la rata inviata era `paid`, senza conto, e quella salvata ha un altro `status`, si tolgono `status` e `paid_date` da `diff` e si aggiunge: "La spesa è registrata, ma la rata è rimasta da pagare: FattureInCloud non registra un pagamento senza conto. Non registrarla di nuovo: usa set_payment con paid_date {data inviata} e payment_account (vedi list_payment_accounts)." Le altre differenze restano nell'avviso di oggi.
+I tre punti che oggi scrivono `result["warning"]` aggiungono alla lista `warnings`. Se la rata inviata era `paid`, senza conto, e quella salvata è tornata `not_paid` in modo esplicito, si tolgono `status` e `paid_date` da `diff` e si aggiunge: "La spesa è registrata, ma la rata è rimasta da pagare: FattureInCloud non registra un pagamento senza conto. Non registrarla di nuovo: usa set_payment con paid_date {data inviata} e payment_account (vedi list_payment_accounts)." Le altre differenze restano nell'avviso di oggi.
 
 Nello schema, in coda a `paid_date`: "Serve anche payment_account: senza conto FattureInCloud lascia la rata da pagare".
 
@@ -365,7 +384,7 @@ Se `supplier_country` non è `None` si risolve prima del corpo e del caricamento
 
 - `_CORRECTABLE_FIELDS` e `_correctable_values` hanno anche `supplier_country`, letto da `entity["country"]`. Il valore si risolve subito dopo i controlli sul testo, prima di leggere il documento, e in `wanted` va il nome risolto ("Germania"), non quello passato ("DE").
 - `_corrected_supplier`: il paese non entra nella scelta tra stesso fornitore e fornitore nuovo. Si aggiunge ai dati inviati dopo quella scelta, quindi non risulta tra i `removed`. Se il fornitore resta lo stesso e il paese cambia, `country_iso` si toglie dall'`entity`.
-- `_received_update_warnings`: se `supplier_country` è in `wanted`, `explained` contiene `country`, già controllato tra i valori richiesti. Il codice `country_iso` lo ricava FattureInCloud: si segnala quando il paese è cambiato e il codice è rimasto quello di prima, non quando sono rimasti uguali tutti e due. Quest'ultimo controllo vale anche se `supplier_country` non è in `wanted`, che contiene solo i valori da cambiare. Il confronto usa solo le due letture del documento, non l'elenco dei paesi, che dopo la scrittura potrebbe non essere leggibile.
+- `_received_update_warnings`: se `supplier_country` è in `wanted`, `explained` contiene `country`, già controllato tra i valori richiesti. Il codice `country_iso` lo ricava FattureInCloud: si segnala quando il paese è cambiato e il codice è rimasto quello di prima, non quando sono rimasti uguali tutti e due. Quest'ultima regola vale per ogni chiamata, anche senza `supplier_country`: in quel caso il paese non richiesto ha già il suo avviso, e un secondo sul codice sarebbe un doppione. Il confronto usa solo le due letture del documento, non l'elenco dei paesi, che dopo la scrittura potrebbe non essere leggibile.
 - L'avviso sul paese non richiesto finisce con "se è sbagliato, ripeti la chiamata con supplier_country."
 
 - [ ] **Step 6: schemi**

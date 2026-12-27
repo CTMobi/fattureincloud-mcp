@@ -4590,9 +4590,12 @@ def _pay_received(server, before, after, **arguments):
 
 
 def test_set_payment_without_an_account_does_not_claim_a_payment(server_module):
-    message, warning = _pay_received(server_module, [UNPAID], _received_doc([UNPAID]))
+    message, warning = _pay_received(server_module, [UNPAID], _received_doc([UNPAID]),
+                                     paid_date="2026-02-05")
     assert message == "Nessuna rata aggiornata sul documento #2026/123."
     assert "payment_index 0" in warning and "payment_account" in warning
+    # the unpaid installment does not keep it: a retry without it would use today
+    assert "paid_date 2026-02-05" in warning
 
 
 def test_set_payment_replayed_on_a_paid_installment_does_not_warn(server_module):
@@ -4630,6 +4633,15 @@ def test_set_payment_without_a_schedule_in_the_response_is_not_verified(server_m
     assert message.startswith("Richiesta inviata") and "totali" in warning
 
 
+@pytest.mark.parametrize("status", ["paid", "not_paid"])
+def test_set_payment_without_a_status_in_the_response_is_not_verified(server_module, status):
+    """Lo schema ammette status null: non è una conferma, né un rifiuto."""
+    message, warning = _pay_received(
+        server_module, [UNPAID], _received_doc([_rate(610.0, "2026-02-09", None)]), status=status)
+    assert message.startswith("Richiesta inviata")
+    assert "non riporta lo stato" in warning and "senza conto" not in warning
+
+
 def test_set_payment_does_not_match_a_different_number_of_installments(server_module):
     message, warning = _pay_received(server_module, [UNPAID], _received_doc([PAID, UNPAID]))
     assert message.startswith("Richiesta inviata")
@@ -4645,3 +4657,9 @@ def test_create_received_document_paid_without_an_account_says_it_is_unpaid(serv
     # without it set_payment would register the payment as of today
     assert "paid_date 2025-12-14" in payload["warning"]
     assert "differisce" not in payload["warning"]
+
+
+def test_create_received_document_without_a_stored_status_does_not_say_it_is_unpaid(server_module):
+    payload, _ = _create_received(
+        server_module, _created_received([_rate(13.12, "2025-12-14", None)]), paid_date="2025-12-14")
+    assert "differisce" in payload["warning"] and "rimasta da pagare" not in payload["warning"]

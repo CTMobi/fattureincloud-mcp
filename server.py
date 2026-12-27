@@ -3285,6 +3285,12 @@ async def call_tool(name: str, arguments: dict) -> list[TextContent]:
                     "può dire quali siano state salvate come richiesto. Verificale dal pannello "
                     "FattureInCloud."
                 )
+            elif not all(_payment_status(stored[i]) for i in targets):
+                # _payment_entry reads a missing status as not_paid
+                warnings.append(
+                    "La risposta dell'API non riporta lo stato di tutte le rate: quelle senza "
+                    "stato qui sotto figurano not_paid. Verificale dal pannello FattureInCloud."
+                )
             else:
                 # compared with the request, not with the previous state: a replay
                 # on a paid installment is fine. FIC answers 200 and leaves an
@@ -3292,6 +3298,7 @@ async def call_tool(name: str, arguments: dict) -> list[TextContent]:
                 saved = [i for i in targets if view[i]["status"] == status]
                 missing = [i for i in targets if i not in saved]
                 if missing:
+                    dates = sorted({payments[i].get("paid_date") or "" for i in missing})
                     no_account = status == "paid" and any(
                         not payments[i].get("payment_account") for i in missing)
                     warnings.append(
@@ -3299,7 +3306,8 @@ async def call_tool(name: str, arguments: dict) -> list[TextContent]:
                         f"{', '.join(map(str, missing))}): "
                         + ("FattureInCloud non registra un pagamento senza conto. Ripeti la "
                            "chiamata solo per queste rate, una per payment_index, con "
-                           "payment_account (vedi list_payment_accounts)."
+                           f"paid_date {', '.join(dates)} e payment_account "
+                           "(vedi list_payment_accounts)."
                            if no_account else "verificale dal pannello FattureInCloud.")
                     )
             # these two compare against {} and [] on purpose, unlike the check on
@@ -3561,7 +3569,8 @@ async def call_tool(name: str, arguments: dict) -> list[TextContent]:
                 # an account FIC fills in when none was given is not a mismatch
                 if sent_account is not None and stored_account != sent_account:
                     diff.append("payment_account")
-                if "status" in diff and payment["status"] == "paid" and sent_account is None:
+                if (payment["status"] == "paid" and sent_account is None
+                        and _payment_status(stored[0]) == "not_paid"):
                     # FIC answers 200 and drops a payment that has no account
                     diff = [k for k in diff if k not in ("status", "paid_date")]
                     warnings.append("La spesa è registrata, ma la rata è rimasta da pagare: "

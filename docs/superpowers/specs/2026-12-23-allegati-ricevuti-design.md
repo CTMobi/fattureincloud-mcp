@@ -77,7 +77,9 @@ Tutti prima di qualsiasi chiamata a FIC, in quest'ordine:
 1. la cartella è impostata ed esiste;
 2. il percorso resta dentro la cartella: si risolvono entrambi con `Path.resolve()` e si confrontano
    con `is_relative_to`, non come stringhe, altrimenti `Fatture-old` passerebbe per `Fatture`. `..` e i
-   collegamenti simbolici non portano fuori. Un `~` iniziale si espande prima del confronto;
+   collegamenti simbolici non portano fuori. Un `~` iniziale si espande prima del confronto. Prima ancora
+   si guarda il solo testo del percorso, e se è fuori non si tocca il disco: su Windows risolvere
+   `\\host\cartella` apre già una connessione a quell'host con le credenziali dell'utente;
 3. l'estensione del file risolto è tra quelle dell'API: `.png .jpg .gif .pdf .zip .xls .xlsx .doc
    .docx`, maiuscole comprese;
 4. è un file normale, non vuoto e non oltre 20 MB. Il limite di FIC non è documentato: questo evita
@@ -87,7 +89,9 @@ Tutti prima di qualsiasi chiamata a FIC, in quest'ordine:
 Il file risolto si apre una volta sola, dopo aver visto che è un file normale: aprire una pipe
 bloccherebbe il server. Si leggono al massimo 20 MB più un byte. Dimensione e contenuto si controllano
 su quei byte, che sono anche quelli inviati, quindi il limite vale anche se il file cresce. Chi potesse
-scambiare un collegamento tra controllo e apertura ha già accesso al disco: quel caso non si copre.
+scambiare un collegamento tra controllo e apertura ha già accesso al disco: quel caso non si copre. Lo
+stesso vale, su Windows, per un collegamento già nella cartella che porta a un altro computer: il file si
+rifiuta, ma per scoprirlo il sistema si collega a quel computer.
 
 Un percorso fuori dalla cartella riceve sempre lo stesso rifiuto, che il file esista o no. Nessun
 messaggio riporta il percorso della cartella o il testo di un errore di lettura: il dettaglio va su
@@ -100,12 +104,20 @@ stderr, come per gli altri errori locali.
 chiamare FIC, quando la cache dei centri di costo o dei conti è vuota.
 
 **Correzione:** controlli sul file, lettura del documento, rifiuti della issue 22, controllo
-dell'allegato presente, caricamento, PUT della issue 22 con in più `attachment_token`, rilettura.
+dell'allegato presente, caricamento, seconda lettura, PUT della issue 22 con in più `attachment_token`,
+rilettura.
 
 - Il file si legge nel nostro codice e si passa all'SDK come `(nome, contenuto)`. Il nome è quello del file
   risolto, lo stesso di cui si è controllata l'estensione. Con il solo contenuto
   l'SDK manda un nome senza estensione, e FIC può rispondere 422 "Extension not valid"
   ([discussione 120](https://github.com/fattureincloud/api/discussions/120), sugli emessi).
+- Il caricamento può durare fino a un minuto e gira in un thread a parte. Se il client annulla la chiamata, il
+  server si ferma lì e non scrive nulla: altrimenti la spesa nascerebbe comunque, e un nuovo tentativo la
+  registrerebbe due volte.
+- In correzione il PUT rimanda le rate lette prima. Se dopo il caricamento il documento non è più quello di
+  prima, si rifiuta senza scrivere. Un file sostituito da altri si riconosce da `updated_at`: l'indirizzo
+  dell'allegato è temporaneo e può cambiare da solo. Resta scoperto l'istante tra la seconda lettura e il PUT, come per ogni
+  altra correzione: l'API non offre una scrittura condizionata.
 - Caricamento fallito, o risposta senza token: errore che dice che nulla è stato creato o modificato.
 - Caricamento riuscito ma scrittura fallita: errore, senza un secondo tentativo del server. Il file resta
   su FIC senza un documento, e l'API non offre un modo per toglierlo.
@@ -182,6 +194,8 @@ senza dati del documento.
 - Caricamento fallito o senza token: nessuna creazione, nessuna modifica.
 - Caricamento riuscito e scrittura fallita: errore, una sola scrittura tentata. In creazione il messaggio
   distingue un 4xx da un 5xx o da un errore di rete.
+- Chiamata annullata durante il caricamento: nessuna creazione, nessuna modifica.
+- Rate o allegato cambiati da altri durante il caricamento: rifiuto, nessuna modifica.
 - Allegato presente: rifiuto senza `replace_attachment`, sostituzione con. `replace_attachment` senza
   `attachment_path`: rifiuto. `replace_attachment` senza un allegato presente: allega, nessun `warning`.
 - `e_invoice` vero o assente: rifiuto anche con `replace_attachment`, senza caricamento.

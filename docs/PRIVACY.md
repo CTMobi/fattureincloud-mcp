@@ -1,6 +1,6 @@
 # Privacy Policy — fattureincloud-mcp
 
-**Effective date:** 19 December 2026
+**Effective date:** 24 December 2026
 **Maintainer:** CTMobi s.r.l. (P.IVA 05039070874), Via Giovan Filippo Ingrassia 22, 95123 Catania, Italy.
 
 ## 1. Scope
@@ -22,10 +22,13 @@ The Software, when invoked by you, may access the following data through the Fat
 - Financial summaries (revenue, expenses, totals)
 - E-invoice (SDI) status
 
+The Software can also read files on your machine, but only from the attachments folder you choose ("Attachments folder" setting or `FIC_ATTACHMENTS_DIR`), subfolders included, and only when it is asked to attach one to a received document. With no folder set, it attaches no files.
+
 ## 4. Where data is processed
 
 - API calls are made **directly from your machine** to FattureInCloud's servers (api-v2.fattureincloud.it).
 - No data is routed through CTMobi's servers.
+- A file you ask to attach is uploaded to FattureInCloud's servers, with its name, and to no one else.
 - The Software may ask GitHub for the latest release of itself (see section 8). The request carries no account data.
 - A local cache of static reference data is stored on your machine in `~/.fattureincloud-mcp/cache/` (or a directory you specify via `FIC_CACHE_DIR`).
 

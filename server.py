@@ -3285,13 +3285,7 @@ async def call_tool(name: str, arguments: dict) -> list[TextContent]:
                     "può dire quali siano state salvate come richiesto. Verificale dal pannello "
                     "FattureInCloud."
                 )
-            elif not all(_payment_status(p) for p in stored):
-                # _payment_entry reads a missing status as not_paid
-                warnings.append(
-                    "La risposta dell'API non riporta lo stato di tutte le rate: quelle senza "
-                    "stato qui sotto figurano not_paid. Verificale dal pannello FattureInCloud."
-                )
-            else:
+            elif all(_payment_status(stored[i]) for i in targets):
                 # compared with the request, not with the previous state: a replay
                 # on a paid installment is fine. FIC answers 200 and leaves an
                 # expense unpaid when the installment has no account
@@ -3310,6 +3304,12 @@ async def call_tool(name: str, arguments: dict) -> list[TextContent]:
                            "(vedi list_payment_accounts)."
                            if no_account else "verificale dal pannello FattureInCloud.")
                     )
+            if not all(_payment_status(p) for p in stored or []):
+                # _payment_entry reads a missing status as not_paid
+                warnings.append(
+                    "La risposta dell'API non riporta lo stato di tutte le rate: quelle senza "
+                    "stato qui sotto figurano not_paid. Verificale dal pannello FattureInCloud."
+                )
             # these two compare against {} and [] on purpose, unlike the check on
             # payments_list above: an absent key makes the response assert nothing
             # — `counterparty` falls back to the document read a moment earlier,

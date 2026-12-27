@@ -4642,12 +4642,16 @@ def test_set_payment_without_a_status_in_the_response_is_not_verified(server_mod
     assert "non riporta lo stato" in warning and "senza conto" not in warning
 
 
-def test_set_payment_warns_when_another_installment_has_no_status(server_module):
-    """Finirebbe nel residuo come da pagare senza che nessuno lo dica."""
-    message, warning = _pay_received(server_module, [UNPAID, PAID],
-                                     _received_doc([PAID, {**PAID, "status": None}]),
-                                     payment_index=0, payment_account=110)
-    assert message.startswith("Richiesta inviata") and "non riporta lo stato" in warning
+@pytest.mark.parametrize("after, message", [
+    (PAID, "Pagamento registrato su 1 rata/e del documento #2026/123."),
+    (UNPAID, "Nessuna rata aggiornata sul documento #2026/123."),
+])
+def test_set_payment_warns_when_another_installment_has_no_status(server_module, after, message):
+    """Finirebbe nel residuo come da pagare; la rata richiesta resta verificata."""
+    result, warning = _pay_received(server_module, [UNPAID, PAID],
+                                    _received_doc([after, {**PAID, "status": None}]), payment_index=0)
+    assert result == message and "non riporta lo stato" in warning
+    assert ("senza conto" in warning) is (after is UNPAID)
 
 
 def test_set_payment_does_not_match_a_different_number_of_installments(server_module):

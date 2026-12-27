@@ -1,5 +1,11 @@
 # Changelog
 
+## v2.7.0
+
+- NEW: `create_received_document` and `update_received_document` take an optional `supplier_country`, as the Italian name (`Germania`) or a code (`DE`), checked against FattureInCloud's own list before anything is written. Without it FattureInCloud records every supplier as Italian. The country alone corrects an expense already recorded and keeps the other supplier data. `create_received_document` also reports the `supplier_country` that was stored.
+- FIX: `set_payment` no longer reports a payment that FattureInCloud ignored. On a received document an installment paid without an account is accepted and left unpaid: the tool now compares what was stored with what was asked, `message` counts only the installments that changed as requested, and a `warning` names the others and asks for `payment_account`. When the response does not allow the comparison, `message` says the request was sent.
+- FIX: `create_received_document` with `paid_date` and no `payment_account` says that the expense is recorded but still to be paid, and how to complete it, instead of a generic difference. The README claimed that such a payment was registered.
+
 ## v2.6.0
 
 - NEW: `create_received_document` takes an optional `attachment_path` and uploads the supplier's original file with the expense. The file is checked before any call to FattureInCloud, and when the upload fails nothing is created. The document is then read back: `attachment` says whether the file is there, and a `warning` tells not to register the expense again when it is not.

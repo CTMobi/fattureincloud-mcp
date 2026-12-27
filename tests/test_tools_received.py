@@ -1,4 +1,4 @@
-"""Mock-only tests for update_received_document. No real FIC API calls."""
+"""Mock-only tests for update_received_document and supplier_country. No real FIC API calls."""
 
 import asyncio
 import importlib
@@ -9,6 +9,8 @@ import pytest
 from unittest.mock import MagicMock, patch
 
 from fattureincloud_python_sdk.exceptions import ApiException
+from fattureincloud_python_sdk.models.create_received_document_request import CreateReceivedDocumentRequest
+from fattureincloud_python_sdk.models.detailed_country import DetailedCountry
 from fattureincloud_python_sdk.models.modify_received_document_request import ModifyReceivedDocumentRequest
 from fattureincloud_python_sdk.models.received_document import ReceivedDocument
 
@@ -401,3 +403,150 @@ def test_twins_are_searched_even_when_the_read_back_fails(server_module):
                           twins=[_doc(id=50, **NUMBER)], **NUMBER)
     assert api.search.call_args.kwargs["q"] == "invoice_number = 'FT-1'"
     assert result["success"] is True and "ID 50" in result["warning"]
+
+
+# --- supplier_country --------------------------------------------------------
+
+COUNTRIES = [
+    {"name": "Italia", "settings_name": "Italy", "iso": "IT", "fiscal_iso": "IT"},
+    {"name": "Germania", "settings_name": "Germany", "iso": "DE", "fiscal_iso": "DE"},
+    {"name": "Grecia", "settings_name": "Greece", "iso": "GR", "fiscal_iso": "EL"},
+    {"name": "Namibia", "settings_name": "Namibia", "iso": "NA", "fiscal_iso": "NA"},
+    # inventati: XB è iso di uno e fiscal_iso di un altro, XC è ripetuto in fiscal_iso
+    {"name": "Alfa", "iso": "XA", "fiscal_iso": "XB"},
+    {"name": "Beta", "iso": "XB", "fiscal_iso": "XC"},
+    {"name": "Gamma", "iso": "XD", "fiscal_iso": "XC"},
+    {"name": "Senza codici"},
+]
+GERMAN = {**ACME, "country": "Germania"}
+
+
+@pytest.fixture
+def countries(server_module):
+    data = [DetailedCountry(**c) for c in COUNTRIES]
+    with patch.object(server_module.info_api, "list_detailed_countries",
+                      return_value=MagicMock(data=data)) as api:
+        yield api
+
+
+@pytest.mark.parametrize("value, name", [
+    ("germania", "Germania"), ("DE", "Germania"), ("gr", "Grecia"), ("EL", "Grecia"), ("XB", "Beta")])
+def test_resolve_country(server_module, countries, value, name):
+    assert server_module.resolve_country(value) == (name, None)
+
+
+@pytest.mark.parametrize("value, words", [
+    ("Germany", "non riconosciuto"), ("", "non riconosciuto"), ("-", "non riconosciuto"),
+    ("N/A", "non riconosciuto"), ("n.a.", "non riconosciuto"),
+    ("XC", "Beta, Gamma")])
+def test_resolve_country_refuses(server_module, countries, value, words):
+    name, error = server_module.resolve_country(value)
+    assert name is None and words in error
+
+
+def test_countries_are_read_once(server_module, countries):
+    server_module.resolve_country("DE")
+    server_module.resolve_country("GR")
+    countries.assert_called_once_with()  # the SDK method takes no company_id
+
+
+def _create(server, stored, **arguments):
+    created = MagicMock(data=_doc(entity=stored, payments_list=[
+        {"amount": 100.0, "due_date": "2026-01-10", "status": "not_paid"}]))
+    with patch.object(server.received_api, "create_received_document", return_value=created) as post:
+        out = asyncio.run(server.call_tool("create_received_document", {
+            "supplier_name": "Acme SRL", "amount_net": 100.0, "date": "2026-01-10", **arguments}))
+    return json.loads(out[0].text), post
+
+
+def test_create_sends_the_country_by_name(server_module, countries):
+    result, post = _create(server_module, GERMAN, supplier_country="de")
+    sent = post.call_args.kwargs["create_received_document_request"]
+    assert sent["data"]["entity"] == {"name": "Acme SRL", "country": "Germania"}
+    assert CreateReceivedDocumentRequest.from_dict(sent).to_dict()["data"]["entity"]["country"] == "Germania"
+    assert result["supplier_country"] == "Germania" and "warning" not in result
+
+
+def test_create_without_a_country_reports_the_stored_one(server_module, countries):
+    result, post = _create(server_module, {**ACME, "country": "Italia"})
+    assert "country" not in post.call_args.kwargs["create_received_document_request"]["data"]["entity"]
+    assert result["supplier_country"] == "Italia" and "warning" not in result
+    countries.assert_not_called()
+
+
+def test_create_reports_a_country_not_saved(server_module, countries):
+    result, _ = _create(server_module, {**ACME, "country": "Italia"}, supplier_country="DE")
+    assert "Germania" in result["warning"] and "Italia" in result["warning"]
+
+
+def test_create_without_the_supplier_in_the_response(server_module, countries):
+    result, _ = _create(server_module, None, supplier_country="DE")
+    assert "non riporta" in result["warning"] and "None" not in result["warning"]
+
+
+@pytest.mark.parametrize("value", ["Germany", "", "XC"])
+def test_an_unusable_country_writes_nothing(server_module, countries, value):
+    result, post = _create(server_module, ACME, supplier_country=value)
+    assert result["success"] is False and "supplier_country" in result["error"]
+    post.assert_not_called()
+    result, api = _update(server_module, _doc(), supplier_country=value)
+    assert result["success"] is False and "supplier_country" in result["error"]
+    api.put.assert_not_called()
+
+
+def test_an_unreadable_country_list_writes_nothing(server_module, countries):
+    countries.side_effect = ApiException(status=503, reason="Service Unavailable")
+    result, post = _create(server_module, ACME, supplier_country="DE")
+    assert result["success"] is False and "503" in result["error"]
+    post.assert_not_called()
+    result, api = _update(server_module, _doc(), supplier_country="DE")
+    assert result["success"] is False and "503" in result["error"]
+    api.put.assert_not_called()
+
+
+def test_update_corrects_the_country_alone(server_module, countries):
+    before = _doc(entity={**ACME, "country": "Italia", "country_iso": "IT"})
+    result, api = _update(server_module, before, _doc(entity={**GERMAN, "country_iso": "DE"}),
+                          supplier_country="DE")
+    rest = {k: v for k, v in before.to_dict()["entity"].items() if k != "country_iso"}
+    assert _sent(api)["entity"] == {**rest, "country": "Germania"}
+    assert result["changes"] == {"supplier_country": {"old": "Italia", "new": "Germania"}}
+    assert "removed_supplier_fields" not in result and "warning" not in result
+
+
+def test_update_with_the_stored_country_writes_nothing(server_module, countries):
+    result, api = _update(server_module, _doc(entity=GERMAN), supplier_country="DE")
+    assert result["success"] is True and result["changes"] == {}
+    api.put.assert_not_called()
+
+
+def test_update_reports_a_country_not_saved(server_module, countries):
+    before = _doc(entity={**ACME, "country": "Italia"})
+    result, _ = _update(server_module, before, before, supplier_country="DE")
+    assert "Non salvati come richiesto: supplier_country." in result["warning"]
+    assert "senza che fosse richiesto" not in result["warning"]
+
+
+def test_update_reports_a_code_left_from_the_old_country(server_module, countries):
+    before = _doc(entity={**ACME, "country": "Italia", "country_iso": "IT"})
+    result, _ = _update(server_module, before, _doc(entity={**GERMAN, "country_iso": "IT"}),
+                        supplier_country="DE")
+    assert "entity.country_iso" in result["warning"]
+
+
+@pytest.mark.parametrize("old_country, old_code", [("Italia", "IT"), ("Germania", "DE")])
+def test_a_new_supplier_with_its_country(server_module, countries, old_country, old_code):
+    """Anche se è lo stesso paese del vecchio fornitore, non è un dato rimasto."""
+    before = _doc(entity={**ACME, "country": old_country, "country_iso": old_code})
+    after = _doc(entity={**NEW, "country": "Germania", "country_iso": "DE"})
+    result, api = _update(server_module, before, after, **SUPPLIER, supplier_country="DE")
+    assert _sent(api)["entity"] == {**UNLINKED, "country": "Germania"}
+    assert "country" not in result["removed_supplier_fields"] and "warning" not in result
+
+
+@pytest.mark.parametrize("new_code, reported", [("IT", False), ("XX", True)])
+def test_without_a_requested_country_only_a_changed_code_is_reported(server_module, new_code, reported):
+    before = _doc(entity={**ACME, "country": "Italia", "country_iso": "IT"})
+    after = _doc(entity={**NEW, "country": "Italia", "country_iso": new_code})
+    result, _ = _update(server_module, before, after, **SUPPLIER)
+    assert ("country_iso" in result["warning"]) is reported

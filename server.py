@@ -188,6 +188,41 @@ def fetch_payment_accounts(*, company_id):
     return accounts
 
 
+@cache.cached("countries", ttl=timedelta(hours=24))
+def fetch_countries(*, company_id):
+    """The countries FIC accepts (`/info/detailed_countries`), the same for
+    every company. Used to resolve `supplier_country` by name or by code."""
+    # no fallback to []: an outage would read as an unknown country
+    return [c.to_dict() for c in info_api.list_detailed_countries().data or []]
+
+
+def resolve_country(value):
+    """Resolve a `supplier_country` argument to the Italian name, the only one
+    `entity.country` accepts. Returns (name, error_message).
+
+    The two codes of a country may differ (Greece is GR and EL): the first
+    field that matches wins, so only a code repeated within it is ambiguous."""
+    def code(v):
+        # unlike _text_key it keeps the punctuation: N/A is not Namibia
+        return str(v or "").strip().casefold()
+
+    countries = fetch_countries(company_id=COMPANY_ID)
+    if not countries:
+        return None, ("L'elenco dei paesi (/info/detailed_countries) è vuoto: supplier_country "
+                      "non si può verificare.")
+    for field, key in (("name", _text_key), ("iso", code), ("fiscal_iso", code)):
+        wanted = key(value)
+        # some countries have no code: an empty key matches none of them
+        names = sorted({c["name"] for c in countries if wanted and key(c.get(field)) == wanted})
+        if len(names) > 1:
+            return None, (f"supplier_country '{value}' indica più paesi: passa il nome, uno tra "
+                          f"{', '.join(names)}.")
+        if names:
+            return names[0], None
+    return None, (f"supplier_country '{value}' non riconosciuto: passa il nome italiano del paese, "
+                  "per esempio Germania, o il suo codice ISO, per esempio DE.")
+
+
 def resolve_payment_account(value):
     """Resolve a `payment_account` argument (numeric id or account name)
     against the cached account list. Returns (account, error_message).
@@ -371,11 +406,12 @@ def _same_supplier(a, b):
             or _same_vat_number(a.get("vat_number"), b.get("vat_number")))
 
 
-def _corrected_supplier(stored, name, vat_number):
+def _corrected_supplier(stored, name, vat_number, country=None):
     """The `entity` to send for a corrected supplier, as (entity, removed
     fields, error). The stored data (id, address, tax code) is kept while the
     supplier is still the same company, and dropped when the call clearly names
-    another one. A doubtful call is refused: what is dropped cannot be rebuilt."""
+    another one. A doubtful call is refused: what is dropped cannot be rebuilt.
+    `country` is only written: it says nothing about who the supplier is."""
     stored = stored or {}
     passed = {k: v for k, v in (("name", name), ("vat_number", vat_number)) if v is not None}
     stored_name, stored_vat = _text_key(stored.get("name")), _text_key(stored.get("vat_number"))
@@ -403,8 +439,13 @@ def _corrected_supplier(stored, name, vat_number):
     else:
         keep = False
 
+    if country is not None:
+        passed["country"] = country
     if keep:
-        return {**stored, **passed}, [], None
+        entity = {**stored, **passed}
+        if entity.get("country") != stored.get("country"):
+            entity.pop("country_iso", None)  # it would contradict the new name
+        return entity, [], None
     removed = sorted(k for k, v in stored.items()
                      if k not in passed and k not in _NOT_SUPPLIER_DATA and _text_key(v))
     if "id" in removed:
@@ -413,14 +454,15 @@ def _corrected_supplier(stored, name, vat_number):
     return passed, removed, None
 
 
-_CORRECTABLE_FIELDS = ("invoice_number", "supplier_name", "supplier_vat_number")
+_CORRECTABLE_FIELDS = ("invoice_number", "supplier_name", "supplier_vat_number", "supplier_country")
 
 
 def _correctable_values(doc):
-    """The three values `update_received_document` corrects, as stored."""
+    """The values `update_received_document` corrects, as stored."""
     entity = doc.get("entity") or {}
     return dict(zip(_CORRECTABLE_FIELDS, (
-        doc.get("invoice_number"), entity.get("name"), entity.get("vat_number"))))
+        doc.get("invoice_number"), entity.get("name"), entity.get("vat_number"),
+        entity.get("country"))))
 
 
 def _received_update_warnings(before, after, entity, wanted, removed):
@@ -461,6 +503,14 @@ def _received_update_warnings(before, after, entity, wanted, removed):
     # data nor an unexplained change, but wrong for a foreign one
     country = None if _text_key(entity.get("country")) else new_entity.get("country")
     explained = {"country"} if country else set()
+    if "supplier_country" in wanted:
+        explained = {"country"}  # checked above
+    # FIC derives the code: it is wrong only when the old one outlives its country
+    same_code = new_entity.get("country_iso") == old_entity.get("country_iso")
+    if same_code and new_entity.get("country") == old_entity.get("country"):
+        explained.add("country_iso")
+    elif "supplier_country" in wanted and (not same_code or "supplier_country" in not_saved):
+        explained.add("country_iso")
 
     leftover = [k for k in removed if k not in explained and new_entity.get(k) == old_entity.get(k)]
 
@@ -492,7 +542,7 @@ def _received_update_warnings(before, after, entity, wanted, removed):
         warnings.append("Verifica il documento dal pannello FattureInCloud.")
     if country:
         warnings.append(f"Il paese del fornitore non era nella richiesta e sul documento risulta "
-                        f"{country}: se è sbagliato, correggilo dal pannello FattureInCloud.")
+                        f"{country}: se è sbagliato, ripeti la chiamata con supplier_country.")
     return warnings
 
 
@@ -1877,7 +1927,8 @@ async def list_tools():
                 "sulle scadenze del documento. Funziona anche su fatture già inviate allo SDI. "
                 "Rifiuta le autofatture: si paga la spesa originale del fornitore. "
                 "Se il documento ha più rate serve payment_index: l'indice della rata, oppure "
-                "\"all\" per saldarle tutte. IMPORTANTE: Chiedere sempre conferma all'utente prima di eseguire."
+                "\"all\" per saldarle tutte. Se la risposta riporta un warning, riferirlo all'utente. "
+                "IMPORTANTE: Chiedere sempre conferma all'utente prima di eseguire."
             ),
             inputSchema={
                 "type": "object",
@@ -1896,7 +1947,7 @@ async def list_tools():
                     "paid_date": {"type": "string", "description": "Data incasso/pagamento YYYY-MM-DD (default: oggi; su una rata già pagata resta la data registrata, così ripetere la chiamata non la sposta). Ignorata con status not_paid"},
                     "payment_account": {
                         "type": ["string", "integer"],
-                        "description": "Conto su cui registrare: id numerico o nome (vedi list_payment_accounts). Opzionale; ignorato con status not_paid"
+                        "description": "Conto su cui registrare: id numerico o nome (vedi list_payment_accounts). Serve se la rata non ha già un conto: senza, una spesa resta da pagare e una fattura emessa viene rifiutata da FattureInCloud. Ignorato con status not_paid"
                     },
                     "payment_index": {
                         "type": ["integer", "string"],
@@ -1929,6 +1980,7 @@ async def list_tools():
                 "properties": {
                     "supplier_name": {"type": "string", "minLength": 1, "description": "Nome/Ragione sociale del fornitore"},
                     "supplier_vat_number": {"type": "string", "description": "Partita IVA del fornitore (opzionale)"},
+                    "supplier_country": {"type": "string", "minLength": 1, "description": "Paese del fornitore: nome italiano (Germania) o codice ISO (DE). Passarlo per i fornitori esteri: senza, FattureInCloud mette Italia"},
                     "type": {
                         "type": "string",
                         "enum": list(RECEIVED_DOCUMENT_TYPES),
@@ -1942,7 +1994,7 @@ async def list_tools():
                     "description": {"type": "string", "description": "Descrizione/oggetto (opzionale)"},
                     "cost_center": {"type": "string", "description": "Centro di costo (opzionale, deve esistere — vedi list_cost_centers)"},
                     "due_date": {"type": "string", "description": "Scadenza della rata unica YYYY-MM-DD (default: data documento). La rata vale netto + IVA"},
-                    "paid_date": {"type": "string", "description": "Data di pagamento YYYY-MM-DD (opzionale): se presente la rata nasce già pagata, così una spesa pagata con carta si registra in una sola chiamata"},
+                    "paid_date": {"type": "string", "description": "Data di pagamento YYYY-MM-DD (opzionale): se presente la rata nasce già pagata, così una spesa pagata con carta si registra in una sola chiamata. Serve anche payment_account: senza conto FattureInCloud lascia la rata da pagare"},
                     "payment_account": {
                         "type": ["string", "integer"],
                         "description": "Conto del pagamento: id numerico o nome (vedi list_payment_accounts). Richiede paid_date"
@@ -1956,12 +2008,13 @@ async def list_tools():
         Tool(
             name="update_received_document",
             description=(
-                "Corregge numero fattura, nome e partita IVA del fornitore di un documento ricevuto "
+                "Corregge numero fattura, nome, partita IVA e paese del fornitore di un documento ricevuto "
                 "già registrato, senza toccare importi, righe e rate. Con attachment_path allega il file "
                 "originale del fornitore: indicarne il nome all'utente quando si chiede conferma. Rifiuta i documenti arrivati "
                 "dallo SDI e quelli bloccati. Quando cambia il nome passare anche la partita IVA, "
                 "uguale o nuova: dice se il fornitore è un altro, e in quel caso id, indirizzo e altri "
-                "dati del vecchio si perdono e FattureInCloud mette Italia come paese. Se la risposta riporta un warning, riferirlo all'utente. "
+                "dati del vecchio si perdono e FattureInCloud mette Italia come paese: se è estero passare "
+                "anche supplier_country. Se la risposta riporta un warning, riferirlo all'utente. "
                 "IMPORTANTE: Chiedere sempre conferma all'utente prima di eseguire."
             ),
             inputSchema={
@@ -1971,6 +2024,7 @@ async def list_tools():
                     "invoice_number": {"type": "string", "minLength": 1, "description": "Numero della fattura del fornitore, salvato così com'è salvo gli spazi ai bordi"},
                     "supplier_name": {"type": "string", "minLength": 1, "description": "Ragione sociale del fornitore, come sulla fattura"},
                     "supplier_vat_number": {"type": "string", "minLength": 1, "description": "Partita IVA o identificativo fiscale estero del fornitore"},
+                    "supplier_country": {"type": "string", "minLength": 1, "description": "Paese del fornitore: nome italiano (Germania) o codice ISO (DE)"},
                     "attachment_path": {"type": "string", "minLength": 1, "description": "File da allegare (opzionale): nome o percorso dentro la cartella degli allegati scelta nelle impostazioni. Un file trascinato in chat non è raggiungibile: va salvato lì"},
                     "replace_attachment": {"type": "boolean", "description": "true per sostituire l'allegato già presente, solo su richiesta dell'utente: il vecchio file non si recupera da qui"}
                 },
@@ -3210,6 +3264,7 @@ async def call_tool(name: str, arguments: dict) -> list[TextContent]:
             # the checks are independent, so they accumulate: assigning one
             # variable meant the last one to fire erased what the others found
             warnings = []
+            saved = None  # installments stored as requested; None when unknown
             if account_names is None and any("payment_account" in r for r in view):
                 warnings.append(
                     "Nomi dei conti non disponibili: l'anagrafica conti non è leggibile al "
@@ -3220,9 +3275,40 @@ async def call_tool(name: str, arguments: dict) -> list[TextContent]:
                 # simply not have been reported: the rows below are then the ones
                 # sent, and saying so is the difference from claiming they were read
                 warnings.append(
-                    "La risposta dell'API non riporta le scadenze: le rate qui sotto sono "
-                    "quelle inviate, non quelle rilette dal documento. Verificale dal "
+                    "La risposta dell'API non riporta le scadenze: le rate e i totali qui sotto "
+                    "vengono dalle rate inviate, non da quelle rilette. Verificali dal "
                     "pannello FattureInCloud."
+                )
+            elif len(stored) != len(payments):
+                warnings.append(
+                    f"Inviate {len(payments)} rate, il documento ne riporta {len(stored)}: non si "
+                    "può dire quali siano state salvate come richiesto. Verificale dal pannello "
+                    "FattureInCloud."
+                )
+            elif all(_payment_status(stored[i]) for i in targets):
+                # compared with the request, not with the previous state: a replay
+                # on a paid installment is fine. FIC answers 200 and leaves an
+                # expense unpaid when the installment has no account
+                saved = [i for i in targets if view[i]["status"] == status]
+                missing = [i for i in targets if i not in saved]
+                if missing:
+                    dates = sorted({payments[i].get("paid_date") or "" for i in missing})
+                    no_account = status == "paid" and any(
+                        not payments[i].get("payment_account") for i in missing)
+                    warnings.append(
+                        f"Rate non salvate come richiesto (payment_index "
+                        f"{', '.join(map(str, missing))}): "
+                        + ("FattureInCloud non registra un pagamento senza conto. Ripeti la "
+                           "chiamata solo per queste rate, una per payment_index, con "
+                           f"paid_date {', '.join(dates)} e payment_account "
+                           "(vedi list_payment_accounts)."
+                           if no_account else "verificale dal pannello FattureInCloud.")
+                    )
+            if not all(_payment_status(p) for p in stored or []):
+                # _payment_entry reads a missing status as not_paid
+                warnings.append(
+                    "La risposta dell'API non riporta lo stato di tutte le rate: quelle senza "
+                    "stato qui sotto figurano not_paid. Verificale dal pannello FattureInCloud."
                 )
             # these two compare against {} and [] on purpose, unlike the check on
             # payments_list above: an absent key makes the response assert nothing
@@ -3249,6 +3335,13 @@ async def call_tool(name: str, arguments: dict) -> list[TextContent]:
             counterparty = (updated.get("entity") or d.get("entity") or {}).get("name")
             verb = "Incasso" if doc_kind == "issued" else "Pagamento"
             azione = "registrato" if status == "paid" else "annullato"
+            if saved is None:
+                message = f"Richiesta inviata per il documento #{number}: stato delle rate da verificare."
+            elif not saved:
+                message = f"Nessuna rata aggiornata sul documento #{number}."
+            else:
+                count = len(saved) if len(saved) == len(targets) else f"{len(saved)} di {len(targets)}"
+                message = f"{verb} {azione} su {count} rata/e del documento #{number}."
             result = {
                 "success": True,
                 "id": d.get("id", doc_id),
@@ -3258,7 +3351,7 @@ async def call_tool(name: str, arguments: dict) -> list[TextContent]:
                 "payments": view,
                 "totale_pagato": round(totale_pagato, 2),
                 "residuo": round(residuo, 2),
-                "message": f"{verb} {azione} su {len(targets)} rata/e del documento #{number}.",
+                "message": message,
             }
             if nota_importo:
                 result["nota_importo"] = nota_importo
@@ -3383,6 +3476,10 @@ async def call_tool(name: str, arguments: dict) -> list[TextContent]:
             entity = {"name": arguments["supplier_name"]}
             if arguments.get("supplier_vat_number"):
                 entity["vat_number"] = arguments["supplier_vat_number"]
+            if arguments.get("supplier_country") is not None:
+                entity["country"], country_error = resolve_country(arguments["supplier_country"])
+                if country_error:
+                    return _error(country_error)
 
             body_data = {
                 "type": doc_type,
@@ -3427,6 +3524,7 @@ async def call_tool(name: str, arguments: dict) -> list[TextContent]:
                 "type": d.get("type"),
                 "number": d.get("invoice_number"),
                 "supplier": d.get("entity", {}).get("name") if d.get("entity") else arguments["supplier_name"],
+                "supplier_country": (d.get("entity") or {}).get("country"),
                 "date": str(d.get("date", "")),
                 "amount_gross": _gross_of(d),
                 "message": f"Documento ricevuto creato (ID {d.get('id')}).",
@@ -3434,6 +3532,12 @@ async def call_tool(name: str, arguments: dict) -> list[TextContent]:
             if cost_center:
                 result["cost_center"] = cost_center
             # read back, not echoed: the response states what FIC stored
+            warnings = []
+            if entity.get("country") and result["supplier_country"] != entity["country"]:
+                found = (f"salvato {result['supplier_country']}" if result["supplier_country"]
+                         else "la risposta non riporta quello salvato")
+                warnings.append(f"Paese del fornitore richiesto {entity['country']}, {found}: "
+                                "verificalo dal pannello FattureInCloud.")
             stored = d.get("payments_list") or []
             if stored:
                 entry = _payment_entry(stored[0])
@@ -3465,13 +3569,26 @@ async def call_tool(name: str, arguments: dict) -> list[TextContent]:
                 # an account FIC fills in when none was given is not a mismatch
                 if sent_account is not None and stored_account != sent_account:
                     diff.append("payment_account")
+                if (payment["status"] == "paid" and sent_account is None
+                        and _payment_status(stored[0]) == "not_paid"):
+                    # FIC answers 200 and drops a payment that has no account
+                    diff = [k for k in diff if k not in ("status", "paid_date")]
+                    warnings.append("La spesa è registrata, ma la rata è rimasta da pagare: "
+                                    "FattureInCloud non registra un pagamento senza conto. Non "
+                                    "registrarla di nuovo: "
+                                    # set_payment refuses self-invoices
+                                    + ("un'autofattura non si paga, registra il pagamento sulla "
+                                       "spesa originale del fornitore."
+                                       if doc_type == "self_invoice" else
+                                       f"usa set_payment con paid_date {payment['paid_date']} e "
+                                       "payment_account (vedi list_payment_accounts)."))
                 if diff:
-                    result["warning"] = (f"La rata salvata differisce da quella inviata "
-                                         f"({', '.join(diff)}): verificala dal pannello "
-                                         f"FattureInCloud.")
+                    warnings.append(f"La rata salvata differisce da quella inviata "
+                                    f"({', '.join(diff)}): verificala dal pannello "
+                                    f"FattureInCloud.")
             else:
-                result["warning"] = ("Il documento creato non riporta scadenze: verifica il "
-                                     "pagamento dal pannello FattureInCloud.")
+                warnings.append("Il documento creato non riporta scadenze: verifica il "
+                                "pagamento dal pannello FattureInCloud.")
             if file:
                 result["attachment_name"] = file[0]
                 try:
@@ -3483,12 +3600,14 @@ async def call_tool(name: str, arguments: dict) -> list[TextContent]:
                     print(f"[{name}] rilettura fallita dopo la creazione: {e!r}", file=sys.stderr)
                     result["attachment"] = None
                 if not result["attachment"]:
-                    missing = ("La spesa è registrata, ma senza allegato: non registrarla di nuovo, "
-                               "aggiungi il file con update_received_document."
-                               if result["attachment"] is False else
-                               "La spesa è registrata, ma non si è potuto verificare l'allegato: non "
-                               "registrarla di nuovo, controlla dal pannello FattureInCloud.")
-                    result["warning"] = " ".join(filter(None, (result.get("warning"), missing)))
+                    warnings.append(
+                        "La spesa è registrata, ma senza allegato: non registrarla di nuovo, "
+                        "aggiungi il file con update_received_document."
+                        if result["attachment"] is False else
+                        "La spesa è registrata, ma non si è potuto verificare l'allegato: non "
+                        "registrarla di nuovo, controlla dal pannello FattureInCloud.")
+            if warnings:
+                result["warning"] = " ".join(warnings)
             return [TextContent(type="text", text=json.dumps(result, indent=2, ensure_ascii=False))]
 
         elif name == "update_received_document":
@@ -3504,6 +3623,10 @@ async def call_tool(name: str, arguments: dict) -> list[TextContent]:
                     return _error(f"{field} non valido: serve un testo con almeno una lettera o "
                                   "una cifra, senza a capo, tabulazioni o caratteri invisibili.")
                 wanted[field] = value.strip()
+            if "supplier_country" in wanted:
+                wanted["supplier_country"], country_error = resolve_country(wanted["supplier_country"])
+                if country_error:
+                    return _error(country_error)
             file, replace = None, arguments.get("replace_attachment") is True
             if arguments.get("attachment_path") is not None:
                 file, file_error = _read_attachment(arguments["attachment_path"])
@@ -3530,7 +3653,8 @@ async def call_tool(name: str, arguments: dict) -> list[TextContent]:
             if before.get("locked"):
                 return _error(f"Il documento {doc_id} è bloccato in FattureInCloud: non si può modificare.")
             entity, removed, supplier_error = _corrected_supplier(
-                before.get("entity"), wanted.get("supplier_name"), wanted.get("supplier_vat_number"))
+                before.get("entity"), wanted.get("supplier_name"), wanted.get("supplier_vat_number"),
+                wanted.get("supplier_country"))
             if supplier_error:
                 return _error(supplier_error)
             if file and before_doc.attachment_url and not replace:

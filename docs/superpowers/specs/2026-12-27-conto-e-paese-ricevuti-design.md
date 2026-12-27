@@ -67,14 +67,19 @@ ognuno il nome italiano (`name`), quello inglese (`settings_name`) e due codici 
   quello di prima: ripetere la chiamata su una rata già pagata non dà avvisi. Se i due sono
   diversi, `warning` indica la rata; se mancava il conto, dice di ripetere con `payment_account`.
 - `message` conta solo le rate salvate come richiesto, per esempio "Pagamento registrato su 1 di 2
-  rate". Se sono zero dice "Nessuna rata aggiornata", senza la parola "registrato".
+  rate". Con `not_paid` la frase è la stessa con "annullato", come oggi. Se sono zero dice "Nessuna
+  rata aggiornata", senza la parola "registrato".
 - Il confronto è per posizione, come la lista `payments` della risposta. Se FattureInCloud rimanda
   un numero di rate diverso non si abbinano: `warning` dice di verificare dal pannello.
-- Se la risposta non riporta le rate, lo stato non è verificabile: resta l'avviso di oggi, e
-  `message` dice che la richiesta è stata inviata, non che il pagamento è registrato.
+- Se la risposta non riporta le rate, lo stato non è verificabile. Come oggi, `payments` e i totali
+  mostrano le rate inviate e `warning` lo dichiara: l'avviso ora nomina anche i totali.
+- In questi due casi `message` dice che la richiesta è stata inviata, non che il pagamento è
+  registrato.
 - Una rata che ha già un conto salvato non richiede `payment_account`, come oggi.
 - Sulle fatture emesse resta l'errore di FattureInCloud, che è già chiaro.
-- Le descrizioni di `paid_date` e `payment_account` dicono che senza conto la rata resta da pagare.
+- Le descrizioni dicono che cosa succede senza conto. In `create_received_document`: la rata resta
+  da pagare. In `set_payment`, se la rata non ha già un conto salvato: su una spesa resta da pagare,
+  su una fattura emessa FattureInCloud rifiuta.
 
 ### Paese
 
@@ -95,8 +100,8 @@ ognuno il nome italiano (`name`), quello inglese (`settings_name`) e due codici 
 
 - `set_payment` risponde `success: true` con `warning` anche quando nessuna rata è cambiata. Con
   `payment_index: "all"` alcune rate possono avere un conto e altre no: un `false` nasconderebbe
-  quelle registrate. Non serve un campo in più: `payments` riporta già `index` e `status` riletto
-  di ogni rata.
+  quelle registrate. Non serve un campo in più: `payments` riporta già `index` e `status` di ogni
+  rata, riletti salvo il caso dichiarato dall'avviso.
 - Il nome inglese non è accettato: l'errore chiede il nome italiano o il codice.
 - Si corregge anche il design delle autofatture TD17. Prevede di registrare senza conto una spesa
   saldata con un credito, che invece resterebbe da pagare: serve un conto dedicato, creato nel
@@ -117,7 +122,8 @@ ognuno il nome italiano (`name`), quello inglese (`settings_name`) e due codici 
   parola "registrato".
 - `payment_index: "all"` con una rata salvata pagata e una no: `warning` solo sulla seconda, conteggio
   giusto in `message`.
-- Risposta del PUT senza `payments_list`, e con un numero di rate diverso.
+- Risposta del PUT senza `payments_list`, e con un numero di rate diverso: `warning`, e `message`
+  senza la parola "registrato".
 - `create_received_document` con `paid_date` e senza conto: spesa creata, `warning` che indica
   `set_payment`.
 - `create_received_document` senza `supplier_country`: la risposta riporta il paese salvato.

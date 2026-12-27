@@ -505,10 +505,12 @@ def _received_update_warnings(before, after, entity, wanted, removed):
     explained = {"country"} if country else set()
     if "supplier_country" in wanted:
         explained = {"country"}  # checked above
-        # FIC derives the code: it is wrong only when the old one outlives its country
-        if (new_entity.get("country_iso") != old_entity.get("country_iso")
-                or "supplier_country" in not_saved):
-            explained.add("country_iso")
+    # FIC derives the code: it is wrong only when the old one outlives its country
+    same_code = new_entity.get("country_iso") == old_entity.get("country_iso")
+    if same_code and new_entity.get("country") == old_entity.get("country"):
+        explained.add("country_iso")
+    elif "supplier_country" in wanted and (not same_code or "supplier_country" in not_saved):
+        explained.add("country_iso")
 
     leftover = [k for k in removed if k not in explained and new_entity.get(k) == old_entity.get(k)]
 
@@ -3524,8 +3526,10 @@ async def call_tool(name: str, arguments: dict) -> list[TextContent]:
             # read back, not echoed: the response states what FIC stored
             warnings = []
             if entity.get("country") and result["supplier_country"] != entity["country"]:
-                warnings.append(f"Paese del fornitore richiesto {entity['country']}, salvato "
-                                f"{result['supplier_country']}: verificalo dal pannello FattureInCloud.")
+                found = (f"salvato {result['supplier_country']}" if result["supplier_country"]
+                         else "la risposta non riporta quello salvato")
+                warnings.append(f"Paese del fornitore richiesto {entity['country']}, {found}: "
+                                "verificalo dal pannello FattureInCloud.")
             stored = d.get("payments_list") or []
             if stored:
                 entry = _payment_entry(stored[0])

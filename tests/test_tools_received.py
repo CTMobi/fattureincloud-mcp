@@ -479,6 +479,11 @@ def test_create_reports_a_country_not_saved(server_module, countries):
     assert "Germania" in result["warning"] and "Italia" in result["warning"]
 
 
+def test_create_without_the_supplier_in_the_response(server_module, countries):
+    result, _ = _create(server_module, None, supplier_country="DE")
+    assert "non riporta" in result["warning"] and "None" not in result["warning"]
+
+
 @pytest.mark.parametrize("value", ["Germany", "", "XC"])
 def test_an_unusable_country_writes_nothing(server_module, countries, value):
     result, post = _create(server_module, ACME, supplier_country=value)
@@ -529,11 +534,11 @@ def test_update_reports_a_code_left_from_the_old_country(server_module, countrie
     assert "entity.country_iso" in result["warning"]
 
 
-@pytest.mark.parametrize("old_country", ["Italia", "Germania"])
-def test_a_new_supplier_with_its_country(server_module, countries, old_country):
+@pytest.mark.parametrize("old_country, old_code", [("Italia", "IT"), ("Germania", "DE")])
+def test_a_new_supplier_with_its_country(server_module, countries, old_country, old_code):
     """Anche se è lo stesso paese del vecchio fornitore, non è un dato rimasto."""
-    before = _doc(entity={**ACME, "country": old_country})
-    result, api = _update(server_module, before, _doc(entity={**NEW, "country": "Germania"}),
-                          **SUPPLIER, supplier_country="DE")
+    before = _doc(entity={**ACME, "country": old_country, "country_iso": old_code})
+    after = _doc(entity={**NEW, "country": "Germania", "country_iso": "DE"})
+    result, api = _update(server_module, before, after, **SUPPLIER, supplier_country="DE")
     assert _sent(api)["entity"] == {**UNLINKED, "country": "Germania"}
     assert "country" not in result["removed_supplier_fields"] and "warning" not in result

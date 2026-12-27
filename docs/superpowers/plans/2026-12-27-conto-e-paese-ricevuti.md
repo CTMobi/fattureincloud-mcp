@@ -21,7 +21,7 @@
 
 ## Decisioni prese qui, da guardare in review
 
-- Il nome del paese si confronta con `_text_key`, come i nomi dei fornitori: ignora maiuscole, spazi e punteggiatura. Nei codici si ignorano solo maiuscole e spazi ai bordi: con `_text_key` il segnaposto `N/A` diventerebbe `NA`, la Namibia.
+- Il nome del paese si confronta con `_text_key`, come i nomi dei fornitori: ignora maiuscole, spazi e punteggiatura. Nei codici si ignorano solo maiuscole e spazi ai bordi: con `_text_key` il segnaposto `N/A` diventerebbe `NA`, la Namibia. Dopo la scrittura il nome salvato si confronta invece alla lettera con quello inviato, che viene dall'elenco di FattureInCloud: al peggio esce un avviso di troppo.
 - Se il fornitore è un altro e si passa il paese, `country` non compare in `removed_supplier_fields`, nemmeno quando è lo stesso di prima: è un dato inviato, non uno perso.
 - In creazione `supplier_country` c'è sempre nella risposta, `null` se FattureInCloud non lo riporta.
 - L'avviso per la spesa rimasta da pagare dice anche di non registrarla di nuovo.
@@ -280,6 +280,11 @@ def test_create_reports_a_country_not_saved(server_module, countries):
     assert "Germania" in result["warning"] and "Italia" in result["warning"]
 
 
+def test_create_without_the_supplier_in_the_response(server_module, countries):
+    result, _ = _create(server_module, None, supplier_country="DE")
+    assert "non riporta" in result["warning"] and "None" not in result["warning"]
+
+
 @pytest.mark.parametrize("value", ["Germany", "", "XC"])
 def test_an_unusable_country_writes_nothing(server_module, countries, value):
     result, post = _create(server_module, ACME, supplier_country=value)
@@ -330,17 +335,17 @@ def test_update_reports_a_code_left_from_the_old_country(server_module, countrie
     assert "entity.country_iso" in result["warning"]
 
 
-@pytest.mark.parametrize("old_country", ["Italia", "Germania"])
-def test_a_new_supplier_with_its_country(server_module, countries, old_country):
+@pytest.mark.parametrize("old_country, old_code", [("Italia", "IT"), ("Germania", "DE")])
+def test_a_new_supplier_with_its_country(server_module, countries, old_country, old_code):
     """Anche se è lo stesso paese del vecchio fornitore, non è un dato rimasto."""
-    before = _doc(entity={**ACME, "country": old_country})
-    result, api = _update(server_module, before, _doc(entity={**NEW, "country": "Germania"}),
-                          **SUPPLIER, supplier_country="DE")
+    before = _doc(entity={**ACME, "country": old_country, "country_iso": old_code})
+    after = _doc(entity={**NEW, "country": "Germania", "country_iso": "DE"})
+    result, api = _update(server_module, before, after, **SUPPLIER, supplier_country="DE")
     assert _sent(api)["entity"] == {**UNLINKED, "country": "Germania"}
     assert "country" not in result["removed_supplier_fields"] and "warning" not in result
 ```
 
-- [ ] **Step 2: vederli fallire** — `uv run --frozen --with pytest pytest -q tests/test_tools_received.py`. Expected: 25 falliti, i nuovi; i 103 di prima passano.
+- [ ] **Step 2: vederli fallire** — `uv run --frozen --with pytest pytest -q tests/test_tools_received.py`. Expected: 26 falliti, i nuovi; i 103 di prima passano.
 
 - [ ] **Step 3: elenco e ricerca**
 
@@ -354,20 +359,20 @@ def test_a_new_supplier_with_its_country(server_module, countries, old_country):
 
 - [ ] **Step 4: creazione**
 
-Se `supplier_country` non è `None` si risolve prima del corpo e del caricamento dell'allegato, e il nome va in `entity["country"]`. La risposta riporta `supplier_country` dall'`entity` salvata. Se è stato chiesto e non coincide, avviso: "Paese del fornitore richiesto {chiesto}, salvato {salvato}: verificalo dal pannello FattureInCloud."
+Se `supplier_country` non è `None` si risolve prima del corpo e del caricamento dell'allegato, e il nome va in `entity["country"]`. La risposta riporta `supplier_country` dall'`entity` salvata. Se è stato chiesto e non coincide, avviso: "Paese del fornitore richiesto {chiesto}, salvato {salvato}: verificalo dal pannello FattureInCloud." Se la risposta non riporta il paese, al posto di "salvato {salvato}" dice "la risposta non riporta quello salvato".
 
 - [ ] **Step 5: modifica**
 
 - `_CORRECTABLE_FIELDS` e `_correctable_values` hanno anche `supplier_country`, letto da `entity["country"]`. Il valore si risolve subito dopo i controlli sul testo, prima di leggere il documento, e in `wanted` va il nome risolto ("Germania"), non quello passato ("DE").
 - `_corrected_supplier`: il paese non entra nella scelta tra stesso fornitore e fornitore nuovo. Si aggiunge ai dati inviati dopo quella scelta, quindi non risulta tra i `removed`. Se il fornitore resta lo stesso e il paese cambia, `country_iso` si toglie dall'`entity`.
-- `_received_update_warnings`: se `supplier_country` è in `wanted`, `explained` contiene `country`, già controllato tra i valori richiesti. Contiene anche `country_iso`, che ricava FattureInCloud, salvo quando il paese è cambiato e il codice è rimasto quello di prima: in quel caso si segnala. Il confronto usa solo le due letture del documento, non l'elenco dei paesi, che dopo la scrittura potrebbe non essere leggibile.
+- `_received_update_warnings`: se `supplier_country` è in `wanted`, `explained` contiene `country`, già controllato tra i valori richiesti. Il codice `country_iso` lo ricava FattureInCloud: si segnala quando il paese è cambiato e il codice è rimasto quello di prima, non quando sono rimasti uguali tutti e due. Quest'ultimo controllo vale anche se `supplier_country` non è in `wanted`, che contiene solo i valori da cambiare. Il confronto usa solo le due letture del documento, non l'elenco dei paesi, che dopo la scrittura potrebbe non essere leggibile.
 - L'avviso sul paese non richiesto finisce con "se è sbagliato, ripeti la chiamata con supplier_country."
 
 - [ ] **Step 6: schemi**
 
 `supplier_country`, `{"type": "string", "minLength": 1}`, facoltativo in entrambi. Descrizione: "Paese del fornitore: nome italiano (Germania) o codice ISO (DE)", poi in creazione "Passarlo per i fornitori esteri: senza, FattureInCloud mette Italia". `update_received_document` "Corregge numero fattura, nome, partita IVA e paese del fornitore", e dove parla del fornitore nuovo dice di passare anche `supplier_country` se è estero.
 
-- [ ] **Step 7: vederli passare** — stesso comando dello step 2, 128 verdi.
+- [ ] **Step 7: vederli passare** — stesso comando dello step 2, 129 verdi.
 
 - [ ] **Step 8: commit** — `feat: supplier_country su create_received_document e update_received_document`
 

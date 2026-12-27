@@ -3575,9 +3575,13 @@ async def call_tool(name: str, arguments: dict) -> list[TextContent]:
                     diff = [k for k in diff if k not in ("status", "paid_date")]
                     warnings.append("La spesa è registrata, ma la rata è rimasta da pagare: "
                                     "FattureInCloud non registra un pagamento senza conto. Non "
-                                    "registrarla di nuovo: usa set_payment con paid_date "
-                                    f"{payment['paid_date']} e payment_account "
-                                    "(vedi list_payment_accounts).")
+                                    "registrarla di nuovo: "
+                                    # set_payment refuses self-invoices
+                                    + ("un'autofattura non si paga, registra il pagamento sulla "
+                                       "spesa originale del fornitore."
+                                       if doc_type == "self_invoice" else
+                                       f"usa set_payment con paid_date {payment['paid_date']} e "
+                                       "payment_account (vedi list_payment_accounts)."))
                 if diff:
                     warnings.append(f"La rata salvata differisce da quella inviata "
                                     f"({', '.join(diff)}): verificala dal pannello "

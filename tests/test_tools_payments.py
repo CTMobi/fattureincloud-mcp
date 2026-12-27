@@ -4671,6 +4671,15 @@ def test_create_received_document_paid_without_an_account_says_it_is_unpaid(serv
     assert "differisce" not in payload["warning"]
 
 
+def test_create_received_self_invoice_paid_without_an_account_is_not_sent_to_set_payment(server_module):
+    """set_payment rifiuta le autofatture: consigliarlo porterebbe a un errore."""
+    payload, _ = _create_received(
+        server_module, _created_received([_rate(13.12, "2025-12-14")]), type="self_invoice",
+        paid_date="2025-12-14")
+    assert "rimasta da pagare" in payload["warning"] and "spesa originale" in payload["warning"]
+    assert "set_payment" not in payload["warning"]
+
+
 def test_create_received_document_without_a_stored_status_does_not_say_it_is_unpaid(server_module):
     payload, _ = _create_received(
         server_module, _created_received([_rate(13.12, "2025-12-14", None)]), paid_date="2025-12-14")

@@ -3285,7 +3285,7 @@ async def call_tool(name: str, arguments: dict) -> list[TextContent]:
                     "può dire quali siano state salvate come richiesto. Verificale dal pannello "
                     "FattureInCloud."
                 )
-            elif not all(_payment_status(stored[i]) for i in targets):
+            elif not all(_payment_status(p) for p in stored):
                 # _payment_entry reads a missing status as not_paid
                 warnings.append(
                     "La risposta dell'API non riporta lo stato di tutte le rate: quelle senza "

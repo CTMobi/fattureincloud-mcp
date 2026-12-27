@@ -1943,7 +1943,7 @@ async def list_tools():
                     "description": {"type": "string", "description": "Descrizione/oggetto (opzionale)"},
                     "cost_center": {"type": "string", "description": "Centro di costo (opzionale, deve esistere — vedi list_cost_centers)"},
                     "due_date": {"type": "string", "description": "Scadenza della rata unica YYYY-MM-DD (default: data documento). La rata vale netto + IVA"},
-                    "paid_date": {"type": "string", "description": "Data di pagamento YYYY-MM-DD (opzionale): se presente la rata nasce già pagata, così una spesa pagata con carta si registra in una sola chiamata"},
+                    "paid_date": {"type": "string", "description": "Data di pagamento YYYY-MM-DD (opzionale): se presente la rata nasce già pagata, così una spesa pagata con carta si registra in una sola chiamata. Serve anche payment_account: senza conto FattureInCloud lascia la rata da pagare"},
                     "payment_account": {
                         "type": ["string", "integer"],
                         "description": "Conto del pagamento: id numerico o nome (vedi list_payment_accounts). Richiede paid_date"
@@ -3465,6 +3465,7 @@ async def call_tool(name: str, arguments: dict) -> list[TextContent]:
             if cost_center:
                 result["cost_center"] = cost_center
             # read back, not echoed: the response states what FIC stored
+            warnings = []
             stored = d.get("payments_list") or []
             if stored:
                 entry = _payment_entry(stored[0])
@@ -3496,13 +3497,20 @@ async def call_tool(name: str, arguments: dict) -> list[TextContent]:
                 # an account FIC fills in when none was given is not a mismatch
                 if sent_account is not None and stored_account != sent_account:
                     diff.append("payment_account")
+                if "status" in diff and payment["status"] == "paid" and sent_account is None:
+                    # FIC answers 200 and drops a payment that has no account
+                    diff = [k for k in diff if k not in ("status", "paid_date")]
+                    warnings.append("La spesa è registrata, ma la rata è rimasta da pagare: "
+                                    "FattureInCloud non registra un pagamento senza conto. Non "
+                                    "registrarla di nuovo: usa set_payment con payment_account "
+                                    "(vedi list_payment_accounts).")
                 if diff:
-                    result["warning"] = (f"La rata salvata differisce da quella inviata "
-                                         f"({', '.join(diff)}): verificala dal pannello "
-                                         f"FattureInCloud.")
+                    warnings.append(f"La rata salvata differisce da quella inviata "
+                                    f"({', '.join(diff)}): verificala dal pannello "
+                                    f"FattureInCloud.")
             else:
-                result["warning"] = ("Il documento creato non riporta scadenze: verifica il "
-                                     "pagamento dal pannello FattureInCloud.")
+                warnings.append("Il documento creato non riporta scadenze: verifica il "
+                                "pagamento dal pannello FattureInCloud.")
             if file:
                 result["attachment_name"] = file[0]
                 try:
@@ -3514,12 +3522,14 @@ async def call_tool(name: str, arguments: dict) -> list[TextContent]:
                     print(f"[{name}] rilettura fallita dopo la creazione: {e!r}", file=sys.stderr)
                     result["attachment"] = None
                 if not result["attachment"]:
-                    missing = ("La spesa è registrata, ma senza allegato: non registrarla di nuovo, "
-                               "aggiungi il file con update_received_document."
-                               if result["attachment"] is False else
-                               "La spesa è registrata, ma non si è potuto verificare l'allegato: non "
-                               "registrarla di nuovo, controlla dal pannello FattureInCloud.")
-                    result["warning"] = " ".join(filter(None, (result.get("warning"), missing)))
+                    warnings.append(
+                        "La spesa è registrata, ma senza allegato: non registrarla di nuovo, "
+                        "aggiungi il file con update_received_document."
+                        if result["attachment"] is False else
+                        "La spesa è registrata, ma non si è potuto verificare l'allegato: non "
+                        "registrarla di nuovo, controlla dal pannello FattureInCloud.")
+            if warnings:
+                result["warning"] = " ".join(warnings)
             return [TextContent(type="text", text=json.dumps(result, indent=2, ensure_ascii=False))]
 
         elif name == "update_received_document":

@@ -4633,3 +4633,12 @@ def test_set_payment_does_not_match_a_different_number_of_installments(server_mo
     message, warning = _pay_received(server_module, [UNPAID], _received_doc([PAID, UNPAID]))
     assert message.startswith("Richiesta inviata")
     assert "Inviate 1 rate" in warning and "2" in warning
+
+
+def test_create_received_document_paid_without_an_account_says_it_is_unpaid(server_module):
+    payload, create = _create_received(
+        server_module, _created_received([_rate(13.12, "2025-12-14")]), paid_date="2025-12-14")
+    assert create.call_count == 1 and payload["success"] is True
+    assert "set_payment" in payload["warning"] and "payment_account" in payload["warning"]
+    assert "Non registrarla di nuovo" in payload["warning"]
+    assert "differisce" not in payload["warning"]

@@ -24,8 +24,8 @@ Provato dal vivo il 2026-12-27 con documenti finti, poi cancellati.
 | `country` e `country_iso` in disaccordo | vince `country` |
 
 `country_iso` è sempre tornato vuoto. L'elenco dei paesi (`/info/detailed_countries`) ha per
-ognuno nome italiano, nome inglese, codice ISO e codice fiscale. I due codici possono
-differire: per la Grecia sono `GR` ed `EL`.
+ognuno il nome italiano (`name`), quello inglese (`settings_name`) e due codici (`iso` e
+`fiscal_iso`), che possono differire: per la Grecia sono `GR` ed `EL`.
 
 ## Obiettivi
 
@@ -41,14 +41,14 @@ differire: per la Grecia sono `GR` ed `EL`.
 
 ## Approcci
 
-**Pagamento senza conto**
+### Quando manca il conto
 
 - **Scrivere e avvisare** (scelto dall'utente): la spesa si registra comunque e l'avviso dice
   come completare il pagamento. Costa una seconda chiamata.
 - Rifiutare prima di scrivere: nessuna scrittura a metà, ma la spesa non si registra finché
   non si conosce il conto.
 
-**Forma di `supplier_country`**
+### Forma di `supplier_country`
 
 - **Nome italiano o codice, controllati sull'elenco ufficiale** (scelto dall'utente): errori
   chiari prima di scrivere. Costa una lettura in più, in cache per 24 ore.
@@ -63,9 +63,15 @@ differire: per la Grecia sono `GR` ed `EL`.
 - `create_received_document` con `paid_date` e senza `payment_account` crea la spesa. Se la rata
   riletta non è pagata, `warning` dice che è rimasta da pagare perché manca il conto, e che si
   registra con `set_payment` e `payment_account`. Le altre differenze restano segnalate come oggi.
-- `set_payment` confronta lo stato salvato di ogni rata scelta con quello richiesto. Se una rata
-  non è cambiata, `warning` indica quale; se mancava il conto, dice di ripetere con
-  `payment_account`. `message` conta solo le rate cambiate davvero.
+- `set_payment` confronta, per ogni rata scelta, lo `status` riletto con quello richiesto, non con
+  quello di prima: ripetere la chiamata su una rata già pagata non dà avvisi. Se i due sono
+  diversi, `warning` indica la rata; se mancava il conto, dice di ripetere con `payment_account`.
+- `message` conta solo le rate salvate come richiesto, per esempio "Pagamento registrato su 1 di 2
+  rate". Se sono zero dice "Nessuna rata aggiornata", senza la parola "registrato".
+- Il confronto è per posizione, come la lista `payments` della risposta. Se FattureInCloud rimanda
+  un numero di rate diverso non si abbinano: `warning` dice di verificare dal pannello.
+- Se la risposta non riporta le rate, lo stato non è verificabile: resta l'avviso di oggi, e
+  `message` dice che la richiesta è stata inviata, non che il pagamento è registrato.
 - Una rata che ha già un conto salvato non richiede `payment_account`, come oggi.
 - Sulle fatture emesse resta l'errore di FattureInCloud, che è già chiaro.
 - Le descrizioni di `paid_date` e `payment_account` dicono che senza conto la rata resta da pagare.
@@ -73,10 +79,11 @@ differire: per la Grecia sono `GR` ed `EL`.
 ### Paese
 
 - `supplier_country`, facoltativo, su `create_received_document` e `update_received_document`.
-- Vale il nome italiano, il codice ISO o il codice fiscale, senza distinguere maiuscole e
-  minuscole. Si invia sempre `country` con il nome dell'elenco.
-- Un valore sconosciuto è rifiutato prima di scrivere. Lo è anche un codice che corrisponde a più
-  paesi: l'errore ne elenca i nomi. Se l'elenco non è leggibile si riporta l'errore dell'API.
+- Il valore si cerca nell'elenco in quest'ordine: `name`, `iso`, `fiscal_iso`, senza distinguere
+  maiuscole e minuscole. Vale il primo campo che corrisponde, quindi un codice che è `iso` di un
+  paese e `fiscal_iso` di un altro indica il primo. Si invia sempre `country` con il `name`.
+- Un valore sconosciuto è rifiutato prima di scrivere. Lo è anche un codice ripetuto nello stesso
+  campo: l'errore elenca i nomi dei paesi. Se l'elenco non è leggibile si riporta l'errore dell'API.
 - In creazione la risposta riporta `supplier_country` come salvato, anche quando non è stato
   passato, con un `warning` se è diverso da quello richiesto.
 - In modifica è un campo come gli altri: basta da solo, compare in `changes`, e se è già giusto
@@ -88,7 +95,8 @@ differire: per la Grecia sono `GR` ed `EL`.
 
 - `set_payment` risponde `success: true` con `warning` anche quando nessuna rata è cambiata. Con
   `payment_index: "all"` alcune rate possono avere un conto e altre no: un `false` nasconderebbe
-  quelle registrate.
+  quelle registrate. Non serve un campo in più: `payments` riporta già `index` e `status` riletto
+  di ogni rata.
 - Il nome inglese non è accettato: l'errore chiede il nome italiano o il codice.
 - Si corregge anche il design delle autofatture TD17. Prevede di registrare senza conto una spesa
   saldata con un credito, che invece resterebbe da pagare: serve un conto dedicato, creato nel
@@ -102,8 +110,26 @@ differire: per la Grecia sono `GR` ed `EL`.
 - `manifest.json`, `CHANGELOG.md`, `.claude/rules/fic-api.md`, design TD17.
 - Una PR `feat:`, versione minor con `./scripts/bump.sh minor`.
 
+## Test indispensabili
+
+- `set_payment` ripetuto su una rata già pagata: nessun avviso.
+- `set_payment` su una rata che resta da pagare: `warning` che chiede il conto, e `message` senza la
+  parola "registrato".
+- `payment_index: "all"` con una rata salvata pagata e una no: `warning` solo sulla seconda, conteggio
+  giusto in `message`.
+- Risposta del PUT senza `payments_list`, e con un numero di rate diverso.
+- `create_received_document` con `paid_date` e senza conto: spesa creata, `warning` che indica
+  `set_payment`.
+- `create_received_document` senza `supplier_country`: la risposta riporta il paese salvato.
+- `supplier_country` con nome in minuscolo, `iso`, `fiscal_iso` diverso dall'`iso` (`EL`): nel corpo
+  della richiesta c'è `country` con il nome dell'elenco.
+- `supplier_country` con nome inglese, codice ripetuto nello stesso campo, elenco non leggibile:
+  errore e nessuna scrittura.
+- `update_received_document` con il solo `supplier_country`: l'`entity` inviata mantiene gli altri
+  campi, non contiene `country_iso`, e `changes` riporta il paese.
+
 ## Non verificato
 
 - Un fornitore collegato all'anagrafica: il paese del documento potrebbe seguire l'anagrafica. La
   rilettura lo segnala come valore non salvato.
-- Se l'elenco ha codici ripetuti: per questo un codice ambiguo è rifiutato.
+- Se l'elenco ha codici ripetuti nello stesso campo: per questo un codice ambiguo è rifiutato.

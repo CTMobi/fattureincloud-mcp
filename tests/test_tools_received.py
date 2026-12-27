@@ -411,6 +411,7 @@ COUNTRIES = [
     {"name": "Italia", "settings_name": "Italy", "iso": "IT", "fiscal_iso": "IT"},
     {"name": "Germania", "settings_name": "Germany", "iso": "DE", "fiscal_iso": "DE"},
     {"name": "Grecia", "settings_name": "Greece", "iso": "GR", "fiscal_iso": "EL"},
+    {"name": "Namibia", "settings_name": "Namibia", "iso": "NA", "fiscal_iso": "NA"},
     # inventati: XB è iso di uno e fiscal_iso di un altro, XC è ripetuto in fiscal_iso
     {"name": "Alfa", "iso": "XA", "fiscal_iso": "XB"},
     {"name": "Beta", "iso": "XB", "fiscal_iso": "XC"},
@@ -436,6 +437,7 @@ def test_resolve_country(server_module, countries, value, name):
 
 @pytest.mark.parametrize("value, words", [
     ("Germany", "non riconosciuto"), ("", "non riconosciuto"), ("-", "non riconosciuto"),
+    ("N/A", "non riconosciuto"), ("n.a.", "non riconosciuto"),
     ("XC", "Beta, Gamma")])
 def test_resolve_country_refuses(server_module, countries, value, words):
     name, error = server_module.resolve_country(value)

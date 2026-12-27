@@ -202,13 +202,18 @@ def resolve_country(value):
 
     The two codes of a country may differ (Greece is GR and EL): the first
     field that matches wins, so only a code repeated within it is ambiguous."""
-    countries, wanted = fetch_countries(company_id=COMPANY_ID), _text_key(value)
+    def code(v):
+        # unlike _text_key it keeps the punctuation: N/A is not Namibia
+        return str(v or "").strip().casefold()
+
+    countries = fetch_countries(company_id=COMPANY_ID)
     if not countries:
         return None, ("L'elenco dei paesi (/info/detailed_countries) è vuoto: supplier_country "
                       "non si può verificare.")
-    for field in ("name", "iso", "fiscal_iso"):
+    for field, key in (("name", _text_key), ("iso", code), ("fiscal_iso", code)):
+        wanted = key(value)
         # some countries have no code: an empty key matches none of them
-        names = sorted({c["name"] for c in countries if wanted and _text_key(c.get(field)) == wanted})
+        names = sorted({c["name"] for c in countries if wanted and key(c.get(field)) == wanted})
         if len(names) > 1:
             return None, (f"supplier_country '{value}' indica più paesi: passa il nome, uno tra "
                           f"{', '.join(names)}.")
@@ -3291,7 +3296,8 @@ async def call_tool(name: str, arguments: dict) -> list[TextContent]:
                         f"Rate non salvate come richiesto (payment_index "
                         f"{', '.join(map(str, missing))}): "
                         + ("FattureInCloud non registra un pagamento senza conto. Ripeti la "
-                           "chiamata con payment_account (vedi list_payment_accounts)."
+                           "chiamata solo per queste rate, una per payment_index, con "
+                           "payment_account (vedi list_payment_accounts)."
                            if no_account else "verificale dal pannello FattureInCloud.")
                     )
             # these two compare against {} and [] on purpose, unlike the check on
@@ -3556,7 +3562,8 @@ async def call_tool(name: str, arguments: dict) -> list[TextContent]:
                     diff = [k for k in diff if k not in ("status", "paid_date")]
                     warnings.append("La spesa è registrata, ma la rata è rimasta da pagare: "
                                     "FattureInCloud non registra un pagamento senza conto. Non "
-                                    "registrarla di nuovo: usa set_payment con payment_account "
+                                    "registrarla di nuovo: usa set_payment con paid_date "
+                                    f"{payment['paid_date']} e payment_account "
                                     "(vedi list_payment_accounts).")
                 if diff:
                     warnings.append(f"La rata salvata differisce da quella inviata "

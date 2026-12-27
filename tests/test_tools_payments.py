@@ -4605,7 +4605,8 @@ def test_set_payment_all_names_only_the_installments_not_saved(server_module):
     message, warning = _pay_received(server_module, [PAID, UNPAID], _received_doc([PAID, UNPAID]),
                                      payment_index="all")
     assert message == "Pagamento registrato su 1 di 2 rata/e del documento #2026/123."
-    assert "(payment_index 1)" in warning
+    # repeating "all" with an account would move the installment already paid
+    assert "(payment_index 1)" in warning and "solo per queste rate" in warning
 
 
 def test_set_payment_does_not_blame_an_account_that_was_sent(server_module):
@@ -4641,4 +4642,6 @@ def test_create_received_document_paid_without_an_account_says_it_is_unpaid(serv
     assert create.call_count == 1 and payload["success"] is True
     assert "set_payment" in payload["warning"] and "payment_account" in payload["warning"]
     assert "Non registrarla di nuovo" in payload["warning"]
+    # without it set_payment would register the payment as of today
+    assert "paid_date 2025-12-14" in payload["warning"]
     assert "differisce" not in payload["warning"]

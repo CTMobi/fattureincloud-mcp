@@ -362,9 +362,17 @@ def test_a_new_supplier_with_its_country(server_module, countries, old_country, 
     result, api = _update(server_module, before, after, **SUPPLIER, supplier_country="DE")
     assert _sent(api)["entity"] == {**UNLINKED, "country": "Germania"}
     assert "country" not in result["removed_supplier_fields"] and "warning" not in result
+
+
+@pytest.mark.parametrize("new_code, reported", [("IT", False), ("XX", True)])
+def test_without_a_requested_country_only_a_changed_code_is_reported(server_module, new_code, reported):
+    before = _doc(entity={**ACME, "country": "Italia", "country_iso": "IT"})
+    after = _doc(entity={**NEW, "country": "Italia", "country_iso": new_code})
+    result, _ = _update(server_module, before, after, **SUPPLIER)
+    assert ("country_iso" in result["warning"]) is reported
 ```
 
-- [ ] **Step 2: vederli fallire** — `uv run --frozen --with pytest pytest -q tests/test_tools_received.py`. Expected: 26 falliti, i nuovi; i 103 di prima passano.
+- [ ] **Step 2: vederli fallire** — `uv run --frozen --with pytest pytest -q tests/test_tools_received.py`. Expected: 27 falliti, tutti nuovi. Passano i 103 di prima e il caso `XX`, che fissa un avviso di oggi.
 
 - [ ] **Step 3: elenco e ricerca**
 
@@ -384,14 +392,14 @@ Se `supplier_country` non è `None` si risolve prima del corpo e del caricamento
 
 - `_CORRECTABLE_FIELDS` e `_correctable_values` hanno anche `supplier_country`, letto da `entity["country"]`. Il valore si risolve subito dopo i controlli sul testo, prima di leggere il documento, e in `wanted` va il nome risolto ("Germania"), non quello passato ("DE").
 - `_corrected_supplier`: il paese non entra nella scelta tra stesso fornitore e fornitore nuovo. Si aggiunge ai dati inviati dopo quella scelta, quindi non risulta tra i `removed`. Se il fornitore resta lo stesso e il paese cambia, `country_iso` si toglie dall'`entity`.
-- `_received_update_warnings`: se `supplier_country` è in `wanted`, `explained` contiene `country`, già controllato tra i valori richiesti. Il codice `country_iso` lo ricava FattureInCloud: si segnala quando il paese è cambiato e il codice è rimasto quello di prima, non quando sono rimasti uguali tutti e due. Quest'ultima regola vale per ogni chiamata, anche senza `supplier_country`: in quel caso il paese non richiesto ha già il suo avviso, e un secondo sul codice sarebbe un doppione. Il confronto usa solo le due letture del documento, non l'elenco dei paesi, che dopo la scrittura potrebbe non essere leggibile.
+- `_received_update_warnings`: se `supplier_country` è in `wanted`, `explained` contiene `country`, già controllato tra i valori richiesti. Il codice `country_iso` lo ricava FattureInCloud: si segnala quando il paese è cambiato e il codice è rimasto quello di prima, non quando sono rimasti uguali tutti e due. Quest'ultima regola vale per ogni chiamata, anche senza `supplier_country`. Un codice cambiato senza che il paese fosse richiesto si segnala come oggi. Il confronto usa solo le due letture del documento, non l'elenco dei paesi, che dopo la scrittura potrebbe non essere leggibile.
 - L'avviso sul paese non richiesto finisce con "se è sbagliato, ripeti la chiamata con supplier_country."
 
 - [ ] **Step 6: schemi**
 
 `supplier_country`, `{"type": "string", "minLength": 1}`, facoltativo in entrambi. Descrizione: "Paese del fornitore: nome italiano (Germania) o codice ISO (DE)", poi in creazione "Passarlo per i fornitori esteri: senza, FattureInCloud mette Italia". `update_received_document` "Corregge numero fattura, nome, partita IVA e paese del fornitore", e dove parla del fornitore nuovo dice di passare anche `supplier_country` se è estero.
 
-- [ ] **Step 7: vederli passare** — stesso comando dello step 2, 129 verdi.
+- [ ] **Step 7: vederli passare** — stesso comando dello step 2, 131 verdi.
 
 - [ ] **Step 8: commit** — `feat: supplier_country su create_received_document e update_received_document`
 

@@ -21,7 +21,7 @@
 
 ## Decisioni prese qui, da guardare in review
 
-- Il confronto dei paesi usa `_text_key`, come i nomi dei fornitori: ignora maiuscole, spazi e punteggiatura.
+- Il nome del paese si confronta con `_text_key`, come i nomi dei fornitori: ignora maiuscole, spazi e punteggiatura. Nei codici si ignorano solo maiuscole e spazi ai bordi: con `_text_key` il segnaposto `N/A` diventerebbe `NA`, la Namibia.
 - Se il fornitore è un altro e si passa il paese, `country` non compare in `removed_supplier_fields`, nemmeno quando è lo stesso di prima: è un dato inviato, non uno perso.
 - In creazione `supplier_country` c'è sempre nella risposta, `null` se FattureInCloud non lo riporta.
 - L'avviso per la spesa rimasta da pagare dice anche di non registrarla di nuovo.
@@ -31,7 +31,7 @@
 
 1. Ripetere `set_payment` su una rata già pagata: nessun avviso. (Task 1)
 2. Conto inviato ma rata non salvata: l'avviso non dà la colpa al conto. (Task 1)
-3. `supplier_country` vuoto o con un segnaposto (`""`, `-`): rifiuto, non un paese senza codice scelto per caso. (Task 3)
+3. `supplier_country` vuoto o con un segnaposto (`""`, `-`, `N/A`): rifiuto, non un paese senza codice scelto per caso. (Task 3)
 4. Fornitore nuovo nello stesso paese del vecchio: nessun avviso di "dato rimasto". (Task 3)
 5. Elenco dei paesi non leggibile: errore dell'API e nessuna scrittura, in entrambi i tool. (Task 3)
 
@@ -90,7 +90,8 @@ def test_set_payment_all_names_only_the_installments_not_saved(server_module):
     message, warning = _pay_received(server_module, [PAID, UNPAID], _received_doc([PAID, UNPAID]),
                                      payment_index="all")
     assert message == "Pagamento registrato su 1 di 2 rata/e del documento #2026/123."
-    assert "(payment_index 1)" in warning
+    # repeating "all" with an account would move the installment already paid
+    assert "(payment_index 1)" in warning and "solo per queste rate" in warning
 
 
 def test_set_payment_does_not_blame_an_account_that_was_sent(server_module):
@@ -137,7 +138,7 @@ Dopo la costruzione di `view`, accanto agli altri avvisi, `saved` è la lista de
 | --- | --- | --- |
 | `stored is None` | `None` | quello di oggi, con "le rate e i totali qui sotto vengono dalle rate inviate, non da quelle rilette" |
 | `len(stored) != len(payments)` | `None` | "Inviate {n} rate, il documento ne riporta {m}: non si può dire quali siano state salvate come richiesto. Verificale dal pannello FattureInCloud." |
-| rate mancanti, almeno una inviata pagata e senza `payment_account` | lista | "Rate non salvate come richiesto (payment_index {i, j}): FattureInCloud non registra un pagamento senza conto. Ripeti la chiamata con payment_account (vedi list_payment_accounts)." |
+| rate mancanti, almeno una inviata pagata e senza conto, né passato né già salvato sulla rata | lista | "Rate non salvate come richiesto (payment_index {i, j}): FattureInCloud non registra un pagamento senza conto. Ripeti la chiamata solo per queste rate, una per payment_index, con payment_account (vedi list_payment_accounts)." |
 | rate mancanti negli altri casi | lista | "Rate non salvate come richiesto (payment_index {i, j}): verificale dal pannello FattureInCloud." |
 
 `message`:
@@ -172,6 +173,8 @@ def test_create_received_document_paid_without_an_account_says_it_is_unpaid(serv
     assert create.call_count == 1 and payload["success"] is True
     assert "set_payment" in payload["warning"] and "payment_account" in payload["warning"]
     assert "Non registrarla di nuovo" in payload["warning"]
+    # without it set_payment would register the payment as of today
+    assert "paid_date 2025-12-14" in payload["warning"]
     assert "differisce" not in payload["warning"]
 ```
 
@@ -179,7 +182,7 @@ def test_create_received_document_paid_without_an_account_says_it_is_unpaid(serv
 
 - [ ] **Step 3: implementare**
 
-I tre punti che oggi scrivono `result["warning"]` aggiungono alla lista `warnings`. Se la rata inviata era `paid`, senza conto, e quella salvata ha un altro `status`, si tolgono `status` e `paid_date` da `diff` e si aggiunge: "La spesa è registrata, ma la rata è rimasta da pagare: FattureInCloud non registra un pagamento senza conto. Non registrarla di nuovo: usa set_payment con payment_account (vedi list_payment_accounts)." Le altre differenze restano nell'avviso di oggi.
+I tre punti che oggi scrivono `result["warning"]` aggiungono alla lista `warnings`. Se la rata inviata era `paid`, senza conto, e quella salvata ha un altro `status`, si tolgono `status` e `paid_date` da `diff` e si aggiunge: "La spesa è registrata, ma la rata è rimasta da pagare: FattureInCloud non registra un pagamento senza conto. Non registrarla di nuovo: usa set_payment con paid_date {data inviata} e payment_account (vedi list_payment_accounts)." Le altre differenze restano nell'avviso di oggi.
 
 Nello schema, in coda a `paid_date`: "Serve anche payment_account: senza conto FattureInCloud lascia la rata da pagare".
 
@@ -209,6 +212,7 @@ COUNTRIES = [
     {"name": "Italia", "settings_name": "Italy", "iso": "IT", "fiscal_iso": "IT"},
     {"name": "Germania", "settings_name": "Germany", "iso": "DE", "fiscal_iso": "DE"},
     {"name": "Grecia", "settings_name": "Greece", "iso": "GR", "fiscal_iso": "EL"},
+    {"name": "Namibia", "settings_name": "Namibia", "iso": "NA", "fiscal_iso": "NA"},
     # inventati: XB è iso di uno e fiscal_iso di un altro, XC è ripetuto in fiscal_iso
     {"name": "Alfa", "iso": "XA", "fiscal_iso": "XB"},
     {"name": "Beta", "iso": "XB", "fiscal_iso": "XC"},
@@ -234,6 +238,7 @@ def test_resolve_country(server_module, countries, value, name):
 
 @pytest.mark.parametrize("value, words", [
     ("Germany", "non riconosciuto"), ("", "non riconosciuto"), ("-", "non riconosciuto"),
+    ("N/A", "non riconosciuto"), ("n.a.", "non riconosciuto"),
     ("XC", "Beta, Gamma")])
 def test_resolve_country_refuses(server_module, countries, value, words):
     name, error = server_module.resolve_country(value)
@@ -243,7 +248,7 @@ def test_resolve_country_refuses(server_module, countries, value, words):
 def test_countries_are_read_once(server_module, countries):
     server_module.resolve_country("DE")
     server_module.resolve_country("GR")
-    assert countries.call_count == 1
+    countries.assert_called_once_with()  # the SDK method takes no company_id
 
 
 def _create(server, stored, **arguments):
@@ -335,11 +340,11 @@ def test_a_new_supplier_with_its_country(server_module, countries, old_country):
     assert "country" not in result["removed_supplier_fields"] and "warning" not in result
 ```
 
-- [ ] **Step 2: vederli fallire** — `uv run --frozen --with pytest pytest -q tests/test_tools_received.py`. Expected: 23 falliti, i nuovi; i 103 di prima passano.
+- [ ] **Step 2: vederli fallire** — `uv run --frozen --with pytest pytest -q tests/test_tools_received.py`. Expected: 25 falliti, i nuovi; i 103 di prima passano.
 
 - [ ] **Step 3: elenco e ricerca**
 
-`fetch_countries` legge `info_api.list_detailed_countries()`, decorata con `@cache.cached("countries", ttl=timedelta(hours=24))`, senza ripiego su `[]`: un errore deve arrivare al chiamante. `resolve_country` confronta con `_text_key` nell'ordine `name`, `iso`, `fiscal_iso` e si ferma al primo campo che corrisponde. Una chiave vuota non corrisponde mai: nell'elenco ci sono paesi senza codice.
+`fetch_countries` legge `info_api.list_detailed_countries()`, decorata con `@cache.cached("countries", ttl=timedelta(hours=24))`, e restituisce ogni paese con `to_dict()`, perché la cache lo salva in JSON. Non ripiega su `[]`: un errore deve arrivare al chiamante. `resolve_country` confronta il nome con `_text_key` e i codici senza maiuscole e spazi ai bordi, nell'ordine `name`, `iso`, `fiscal_iso` e si ferma al primo campo che corrisponde. Una chiave vuota non corrisponde mai: nell'elenco ci sono paesi senza codice.
 
 | Caso | Errore |
 | --- | --- |
@@ -362,7 +367,7 @@ Se `supplier_country` non è `None` si risolve prima del corpo e del caricamento
 
 `supplier_country`, `{"type": "string", "minLength": 1}`, facoltativo in entrambi. Descrizione: "Paese del fornitore: nome italiano (Germania) o codice ISO (DE)", poi in creazione "Passarlo per i fornitori esteri: senza, FattureInCloud mette Italia". `update_received_document` "Corregge numero fattura, nome, partita IVA e paese del fornitore", e dove parla del fornitore nuovo dice di passare anche `supplier_country` se è estero.
 
-- [ ] **Step 7: vederli passare** — stesso comando dello step 2, 126 verdi.
+- [ ] **Step 7: vederli passare** — stesso comando dello step 2, 128 verdi.
 
 - [ ] **Step 8: commit** — `feat: supplier_country su create_received_document e update_received_document`
 

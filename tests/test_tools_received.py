@@ -445,7 +445,7 @@ def test_resolve_country_refuses(server_module, countries, value, words):
 def test_countries_are_read_once(server_module, countries):
     server_module.resolve_country("DE")
     server_module.resolve_country("GR")
-    assert countries.call_count == 1
+    countries.assert_called_once_with()  # the SDK method takes no company_id
 
 
 def _create(server, stored, **arguments):

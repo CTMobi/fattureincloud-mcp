@@ -542,3 +542,11 @@ def test_a_new_supplier_with_its_country(server_module, countries, old_country, 
     result, api = _update(server_module, before, after, **SUPPLIER, supplier_country="DE")
     assert _sent(api)["entity"] == {**UNLINKED, "country": "Germania"}
     assert "country" not in result["removed_supplier_fields"] and "warning" not in result
+
+
+@pytest.mark.parametrize("new_code, reported", [("IT", False), ("XX", True)])
+def test_without_a_requested_country_only_a_changed_code_is_reported(server_module, new_code, reported):
+    before = _doc(entity={**ACME, "country": "Italia", "country_iso": "IT"})
+    after = _doc(entity={**NEW, "country": "Italia", "country_iso": new_code})
+    result, _ = _update(server_module, before, after, **SUPPLIER)
+    assert ("country_iso" in result["warning"]) is reported

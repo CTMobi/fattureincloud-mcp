@@ -193,6 +193,7 @@ Nello schema, in coda a `paid_date`: "Serve anche payment_account: senza conto F
 **Files:** Modify `server.py`; Test `tests/test_tools_received.py`
 
 **Interfaces:**
+
 - Consumes: la lista `warnings` del task 2; `_text_key(value) -> str`; `cache.cached(resource, ttl)`.
 - Produces: `fetch_countries(*, company_id) -> list[dict]`; `resolve_country(value) -> tuple[str | None, str | None]`, cioè `(nome, errore)`; `_corrected_supplier(stored, name, vat_number, country=None)`, che restituisce sempre `(entity, removed, error)`.
 
